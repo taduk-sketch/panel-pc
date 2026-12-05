@@ -76,3 +76,21 @@ Panel PC lets you monitor and control a Windows PC from an Android phone over a 
 ## Licencia
 
 MIT. Ver `LICENSE`.
+
+
+## Capturas
+
+<p>
+<img src="panel-monitor.png" width="240">
+<img src="panel-control.png" width="240">
+<img src="panel-remoto.png" width="240">
+</p>
+
+## Descarga
+
+La app para Android esta en [Releases](https://github.com/taduk-sketch/panel-pc/releases/latest).
+
+## Licencia y privacidad
+
+Uso gratuito no comercial bajo [PolyForm Noncommercial 1.0.0](LICENSE).
+Consulta la [politica de privacidad](PRIVACIDAD.md).
