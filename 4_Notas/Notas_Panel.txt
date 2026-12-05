@@ -1,0 +1,56 @@
+PANEL PC EN EL PIXEL - MANUAL DE USO (version 1.3)
+==================================================
+
+PANTALLAS
+- MONITOR: CPU, GPU, RAM, VRAM, disco, red y alertas (GPU > 85 C, CPU > 90 C,
+  RAM > 95 %; toca el aviso para silenciarlo 1 minuto). Toca la tarjeta de CPU o
+  GPU para ver detalles y graficas. Inicio: resumen, lo que mas memoria gasta e
+  historial (15 min, 1 h, 6 h) guardado en el PC.
+- PROCESOS: buscador, orden A-Z / RAM / CPU, colores por consumo, cerrar con PIN.
+- CONTROL: volumen real y silencio, musica, abrir programas (+ para anadir,
+  EDITAR para quitar), energia (bloquear, suspender, reiniciar, apagar con cuenta
+  atras y CANCELAR; tambien PROGRAMAR), comandos, MIS BOTONES (secuencias propias).
+- REMOTO: ver pantalla, raton (un dedo), scroll (dos dedos), clic, clic derecho
+  (dos dedos), arrastrar, escribir, teclas, Alt+Tab, escritorio.
+- HERRAMIENTAS: portapapeles compartido y archivos (subir y bajar).
+
+MENU (tres rayas, arriba a la derecha)
+- Informacion de la app, interruptor del asistente de voz, ayuda de voz.
+- Seguridad: crear o cambiar el PIN y ver el registro de actividad.
+- Estilos: iOS oscuro, iOS claro, Gaming morado, Gaming verde, Android y Terminal.
+
+VOZ (boton del microfono, se arrastra con el dedo)
+  "sube el volumen", "volumen al 30", "silencia", "pausa la musica",
+  "abre Steam", "cierra Chrome" (pide PIN), "como esta la GPU", "ver pantalla",
+  "apaga el PC", "apaga el PC en 30 minutos", "activa modo juego", "cancela", "ayuda".
+  Las ordenes peligrosas piden confirmacion y PIN.
+
+PIN Y SEGURIDAD
+  Ver 3_Seguridad\Seguridad_Notas.txt
+
+ARRANCAR
+- Automatico: PanelPC.bat en shell:startup. Manual: Iniciar_Panel.bat.
+- Actualizar: 1_PC\Instalar_o_Actualizar_Panel.bat
+
+ARCHIVOS DEL PANEL (en %USERPROFILE%\panel)
+  app.py, pin.json, macros.json, accesos.json, registro.log y copias app_copia_*.py
+
+REDES
+- Tailscale: cada dispositivo tiene una IP que empieza por 100. (puede cambiar si reinstalas).
+  El instalador te dice la de tu PC al terminar.
+
+SI ALGO FALLA
+- No conecta: Tailscale activa en el movil? Panel arrancado en el PC?
+- Aviso de Windows sobre Python y cortafuegos: CANCELAR.
+- No sale la temperatura de CPU: falta LibreHardwareMonitor (opcional).
+- Volumen no cambia: py -m pip install pycaw comtypes
+- Captura de pantalla: py -m pip install pillow
+- app.py con 0 bytes: copia otra vez el archivo y ejecuta el instalador.
+- Volver a una version anterior: copia app_copia_FECHA.py sobre app.py.
+
+PENDIENTE / IDEAS
+- Encender el PC a distancia (Wake-on-LAN): hace falta un aparato siempre encendido en casa.
+- Avisos con la app cerrada.
+- Prepararla para otras personas: pantalla para poner la direccion del PC, instalador
+  de Windows, HTTPS, emparejamiento por codigo, politica de privacidad y GitHub.
+- La prueba del apagado programado (suspender 1 minuto) esta sin hacer.

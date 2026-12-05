@@ -1,0 +1,31 @@
+REINSTALAR EL PANEL TRAS FORMATEAR EL PC
+========================================
+ANTES DE FORMATEAR (copia estos archivos fuera del PC)
+  %USERPROFILE%\panel\macros.json    tus botones propios
+  %USERPROFILE%\panel\accesos.json   tus programas anadidos
+  %USERPROFILE%\panel\ocultos.json   los que ocultaste (si existe)
+  %USERPROFILE%\PanelPC_Archivos\    archivos subidos (si quieres)
+  (pin.json no hace falta: se crea un PIN nuevo)
+
+DESPUES DE FORMATEAR (VERSION RAPIDA)
+  Copia esta carpeta al PC y haz doble clic en INSTALAR_PANEL_PC.bat. Hace los pasos
+  1 a 3 y 5 a 8 de abajo solo. Despues devuelve macros.json y accesos.json a
+  %USERPROFILE%\panel, abre la app y pon la direccion que te diga el instalador.
+
+DESPUES DE FORMATEAR, A MANO, EN ESTE ORDEN
+1. Python: https://www.python.org/downloads/  -> marcar "Add python.exe to PATH" y
+   "py launcher". Comprueba en PowerShell: py --version
+2. Librerias:  py -m pip install flask psutil pillow pycaw comtypes
+3. Tailscale: https://tailscale.com/download -> inicia sesion con la MISMA cuenta.
+   Mira la IP nueva en la app de Tailscale (puede cambiar). Si cambia, en el movil:
+   tres rayas > Conexion > Cambiar PC conectado, y escribe la nueva. Sin recompilar.
+4. IP fija del PC (opcional, para la IP de casa de reserva): Configuracion >
+   Red > Ethernet > Editar asignacion de IP > Manual: una IP libre de tu red, puerta
+   la de tu router, DNS 1.1.1.1 y 8.8.8.8.
+5. Copia esta carpeta al PC y haz doble clic en 1_PC\Instalar_o_Actualizar_Panel.bat
+6. Devuelve macros.json y accesos.json a %USERPROFILE%\panel (si los guardaste).
+7. Cortafuegos: doble clic en 3_Seguridad\Seguridad_Cortafuegos.bat (responde N).
+8. Arranque automatico: Windows + R, escribe shell:startup y copia ahi PanelPC.bat.
+9. Abre la app, crea un PIN nuevo (tres rayas > Seguridad) y comprueba que conecta.
+10. Opcional, temperatura de CPU: winget install LibreHardwareMonitor.LibreHardwareMonitor
+    (como administrador, Options > Remote Web Server > Run, puerto 8085).

@@ -1,0 +1,45 @@
+PANEL PC EN EL PIXEL - PAQUETE COMPLETO (version 1.3)
+=====================================================
+
+Todo lo que hemos hecho, en una sola carpeta y ordenado.
+
+  1_PC\          El panel para Windows (app.py) y sus scripts.
+  2_Movil\       Codigo de la app Android (Kotlin) e iconos.
+  3_Seguridad\   Script del cortafuegos y notas de seguridad.
+  4_Notas\       Notas de uso y guia para reinstalar tras formatear.
+
+EMPIEZA AQUI
+------------
+Instalar todo desde cero en un PC (un solo clic):
+  Doble clic en INSTALAR_PANEL_PC.bat (SIN administrador). Instala Python si falta,
+  las librerias, el panel, Tailscale, el cortafuegos y el arranque automatico, y al
+  final te dice la direccion que tienes que escribir en la app del movil.
+  Si instala Python, te pedira abrirlo otra vez.
+
+Actualizar el panel del PC (lo mas habitual):
+  1. Descomprime este zip donde quieras (por ejemplo en Descargas).
+  2. Entra en 1_PC y haz doble clic en  Instalar_o_Actualizar_Panel.bat
+  3. Espera a que ponga "Listo". Hace copia de seguridad solo.
+
+Dejar el cortafuegos seguro (una vez, o tras formatear):
+  Doble clic en 3_Seguridad\Seguridad_Cortafuegos.bat y di que SI a administrador.
+
+Ver quien ha entrado al panel desde el PC:
+  Doble clic en 1_PC\Ver_Registro.bat  (en el movil: tres rayas > Seguridad).
+
+Si formateas el PC:
+  Lee 4_Notas\Reinstalar_tras_formatear.txt (y haz copia de %USERPROFILE%\panel antes).
+
+CONTENIDO
+---------
+INSTALAR_PANEL_PC.bat               Instalador de un clic (PC nuevo o tras formatear)
+1_PC\app.py                         Panel completo (version 1.3)
+1_PC\Instalar_o_Actualizar_...      Instala o actualiza con copia de seguridad
+1_PC\Iniciar_Panel.bat              Arranque manual con ventana
+1_PC\PanelPC.bat                    Para el arranque automatico (shell:startup)
+1_PC\Ver_Registro.bat               Ultimas 40 lineas del registro
+2_Movil\MainActivity.kt             Codigo de la app (voz, archivos, Tailscale)
+2_Movil\Iconos\                     Icono de la app (3 imagenes)
+3_Seguridad\Seguridad_Cortafuegos   Reglas de cortafuegos recomendadas
+4_Notas\Notas_Panel.txt             Manual de uso
+4_Notas\Reinstalar_tras_formatear   Guia paso a paso

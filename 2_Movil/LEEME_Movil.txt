@@ -1,0 +1,39 @@
+APP ANDROID (Panel PC)
+======================
+Proyecto de Android Studio: Panel PC (paquete com.example.panelpc), Kotlin.
+
+CAMBIAR EL CODIGO DE LA APP
+1. Abre MainActivity.kt en Android Studio (app > kotlin+java > com.example.panelpc).
+2. Selecciona todo (Ctrl+A) y pega el contenido de este MainActivity.kt.
+3. Build > Generate App Bundles or APKs > Generate APKs.
+4. Pulsa "locate" y copia app-debug.apk.
+
+DIRECCION DEL PC (desde la version 1.3 ya NO va escrita en el codigo)
+  La primera vez que abres la app te pide la direccion del PC:
+    - Principal: la de Tailscale (empieza por 100.), cifrada, funciona en casa y fuera.
+    - Reserva (opcional): la IP de casa, por ejemplo 192.168.1.50.
+  El puerto 5000 se pone solo. Se guarda en el movil.
+  Para cambiarla: tres rayas > Conexion > Cambiar PC conectado.
+  Si el PC no responde, la pantalla de error tambien tiene el boton "Cambiar direccion del PC".
+  Ya no hace falta recompilar el APK si cambia la IP.
+
+INSTALAR EL APK EN EL MOVIL
+1. En el PC, en la carpeta del APK, abre PowerShell y escribe:  py -m http.server 8000
+2. En el movil, Chrome: http://IP-DEL-PC:8000  (con Tailscale activa) y descarga el APK.
+3. Para parar el servidor: Ctrl + C.
+
+ICONO
+  Android Studio > clic derecho en res > New > Image Asset. Foreground: Icono_primer_plano.png;
+  Background: Icono_fondo.png (Image).
+
+CREAR EL PROYECTO DESDE CERO (Android Studio)
+  1. New Project > Empty Views Activity. Nombre: Panel PC. Paquete: com.example.panelpc. Lenguaje: Kotlin.
+  2. Sustituye MainActivity.kt por el de esta carpeta.
+  3. En AndroidManifest.xml:
+       <uses-permission android:name="android.permission.INTERNET" />
+       <uses-permission android:name="android.permission.RECORD_AUDIO" />
+       <queries><intent><action android:name="android.speech.RecognitionService" /></intent></queries>
+     y en <application ...> anade:  android:usesCleartextTraffic="true"
+     (el panel va por HTTP; el trafico viaja cifrado por Tailscale).
+  4. Icono: ver "ICONO" arriba.
+  5. Build > Generate App Bundles or APKs > Generate APKs.
