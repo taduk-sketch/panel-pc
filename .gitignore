@@ -1,0 +1,9 @@
+pin.json
+macros.json
+accesos.json
+ocultos.json
+registro.log
+app_copia_*.py
+PanelPC_Archivos/
+*.apk
+__pycache__/
