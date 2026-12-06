@@ -12,8 +12,9 @@ Monitoriza y controla tu **PC con Windows desde el móvil Android**: temperatura
 - **Remoto**: ver la pantalla, ratón, teclado, atajos.
 - **Herramientas**: portapapeles compartido y transferencia de archivos móvil ⇄ PC.
 - **Voz**: "sube el volumen", "abre Steam", "apaga el PC en 30 minutos"… Las acciones peligrosas piden confirmación y PIN.
-- **Seguridad**: PIN cifrado, bloqueo tras 5 fallos, solo accesible por **Tailscale**, **registro de actividad**.
-- **Apariencia**: 6 estilos (iOS oscuro/claro, gaming morado/verde, Android, terminal).
+- **Seguridad**: PIN cifrado, bloqueo tras 5 fallos, **pantalla de bloqueo con PIN** (bloqueo automático configurable), todas las rutas exigen sesión, solo accesible por **Tailscale**, **registro de actividad**.
+- **Temas**: 11 temas, entre ellos dos pensados para pantallas OLED (negro absoluto y antracita) y varios de estilo gaming con formas y bordes propios.
+- **Personalización**: nombre del panel, color de acento, tamaño del texto, vibración al tocar con intensidad ajustable, velocidad de actualización y ahorro de batería (no consulta datos con la pantalla apagada).
 
 ## Cómo funciona
 
@@ -76,21 +77,3 @@ Panel PC lets you monitor and control a Windows PC from an Android phone over a 
 ## Licencia
 
 MIT. Ver `LICENSE`.
-
-
-## Capturas
-
-<p>
-<img src="panel-monitor.png" width="240">
-<img src="panel-control.png" width="240">
-<img src="panel-remoto.png" width="240">
-</p>
-
-## Descarga
-
-La app para Android esta en [Releases](https://github.com/taduk-sketch/panel-pc/releases/latest).
-
-## Licencia y privacidad
-
-Uso gratuito no comercial bajo [PolyForm Noncommercial 1.0.0](LICENSE).
-Consulta la [politica de privacidad](PRIVACIDAD.md).
