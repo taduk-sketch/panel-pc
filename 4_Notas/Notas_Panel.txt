@@ -16,8 +16,9 @@ PANTALLAS
 
 MENU (tres rayas, arriba a la derecha)
 - Informacion de la app, interruptor del asistente de voz, ayuda de voz.
-- Seguridad: crear o cambiar el PIN y ver el registro de actividad.
-- Estilos: iOS oscuro, iOS claro, Gaming morado, Gaming verde, Android y Terminal.
+- Personalizar: nombre del panel, color de acento, tamano del texto, velocidad de actualizacion y vibracion (con intensidad ajustable).
+- Seguridad: crear o cambiar el PIN, ver el registro de actividad, bloqueo automatico y bloquear ahora.
+- Temas (desplegable): Cristal oscuro, Cristal claro, Gaming morado, Gaming verde, OLED negro, OLED antracita, Dragon rojo, Halcon naranja, Militar amarillo, Aura RGB, Titanio, Sobrio y Terminal.
 
 VOZ (boton del microfono, se arrastra con el dedo)
   "sube el volumen", "volumen al 30", "silencia", "pausa la musica",
