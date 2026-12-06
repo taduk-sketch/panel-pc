@@ -25,6 +25,7 @@ INSTALAR EL APK EN EL MOVIL
 ICONO
   Android Studio > clic derecho en res > New > Image Asset. Foreground: Icono_primer_plano.png;
   Background: Icono_fondo.png (Image).
+  Icono_512.png es el icono completo de 512x512 por si se sube a una tienda de apps.
 
 CREAR EL PROYECTO DESDE CERO (Android Studio)
   1. New Project > Empty Views Activity. Nombre: Panel PC. Paquete: com.example.panelpc. Lenguaje: Kotlin.
@@ -32,6 +33,7 @@ CREAR EL PROYECTO DESDE CERO (Android Studio)
   3. En AndroidManifest.xml:
        <uses-permission android:name="android.permission.INTERNET" />
        <uses-permission android:name="android.permission.RECORD_AUDIO" />
+       <uses-permission android:name="android.permission.VIBRATE" />
        <queries><intent><action android:name="android.speech.RecognitionService" /></intent></queries>
      y en <application ...> anade:  android:usesCleartextTraffic="true"
      (el panel va por HTTP; el trafico viaja cifrado por Tailscale).

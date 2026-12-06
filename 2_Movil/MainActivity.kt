@@ -13,6 +13,10 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -173,6 +177,27 @@ class MainActivity : AppCompatActivity() {
         fun cambiarPC() {
             runOnUiThread { pedirDirecciones(false) }
         }
+
+        @JavascriptInterface
+        fun vibrar(ms: Int) {
+            runOnUiThread {
+                try {
+                    val vib: Vibrator = if (Build.VERSION.SDK_INT >= 31) {
+                        (getSystemService(VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+                    } else {
+                        @Suppress("DEPRECATION")
+                        getSystemService(VIBRATOR_SERVICE) as Vibrator
+                    }
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        vib.vibrate(VibrationEffect.createOneShot(ms.toLong(), VibrationEffect.DEFAULT_AMPLITUDE))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vib.vibrate(ms.toLong())
+                    }
+                } catch (e: Exception) {
+                }
+            }
+        }
     }
 
     private fun iniciarEscucha() {
@@ -285,11 +310,11 @@ class MainActivity : AppCompatActivity() {
             ) {
                 if (request?.isForMainFrame == true) {
                     val html = "<html><body style='background:#0b0b12;color:#fff;font-family:sans-serif;" +
-                        "text-align:center;padding-top:40vh'><h2>PC no disponible</h2>" +
-                        "<p style='color:#8888aa'>Reintentando...</p>" +
-                        "<button onclick='PanelAndroid.cambiarPC()' style='margin-top:30px;padding:12px 22px;" +
-                        "border-radius:12px;border:1px solid #556;background:transparent;color:#8cf;font-size:16px'>" +
-                        "Cambiar direccion del PC</button></body></html>"
+                            "text-align:center;padding-top:40vh'><h2>PC no disponible</h2>" +
+                            "<p style='color:#8888aa'>Reintentando...</p>" +
+                            "<button onclick='PanelAndroid.cambiarPC()' style='margin-top:30px;padding:12px 22px;" +
+                            "border-radius:12px;border:1px solid #556;background:transparent;color:#8cf;font-size:16px'>" +
+                            "Cambiar direccion del PC</button></body></html>"
                     view?.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
                     view?.postDelayed({
                         if (urls.isNotEmpty()) {
