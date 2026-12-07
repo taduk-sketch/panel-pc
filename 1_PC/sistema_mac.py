@@ -1,0 +1,389 @@
+# Funciones propias de macOS para Panel PC.
+# app.py solo usa este archivo cuando funciona en un Mac (sys.platform == "darwin").
+# Raton y teclado: Quartz (pide permiso de Accesibilidad).
+# Captura de pantalla: la hace app.py con Pillow (pide permiso de Grabacion de pantalla).
+# Volumen, apagado y similares: osascript y pmset (vienen con macOS).
+
+import os
+import platform
+import subprocess
+import time
+
+ENV_UTF8 = dict(os.environ, LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
+
+_MODS = {}
+
+
+def _q():
+    if "q" not in _MODS:
+        import Quartz
+        _MODS["q"] = Quartz
+    return _MODS["q"]
+
+
+def _correr(args, timeout=15, entrada=None):
+    return subprocess.run(args, capture_output=True, timeout=timeout, input=entrada, env=ENV_UTF8)
+
+
+def osa(*lineas, timeout=10):
+    args = ["osascript"]
+    for l in lineas:
+        args += ["-e", l]
+    try:
+        r = _correr(args, timeout)
+        return r.returncode == 0, (r.stdout or b"").decode("utf-8", "replace").strip()
+    except Exception:
+        return False, ""
+
+
+# ================= INFORMACION DEL EQUIPO =================
+def nombre_cpu():
+    try:
+        r = _correr(["sysctl", "-n", "machdep.cpu.brand_string"], 5)
+        t = (r.stdout or b"").decode("utf-8", "replace").strip()
+        if t:
+            return " ".join(t.split())
+    except Exception:
+        pass
+    return platform.processor() or "CPU"
+
+
+def nombre_sistema():
+    v = platform.mac_ver()[0]
+    return ("macOS " + v) if v else "macOS"
+
+
+# El disco de datos de macOS (en "/" solo esta el sistema, de solo lectura)
+DISCO = "/System/Volumes/Data" if os.path.isdir("/System/Volumes/Data") else "/"
+
+
+def discos_texto(psutil):
+    out = []
+    for p in psutil.disk_partitions(all=False):
+        m = p.mountpoint
+        if m == DISCO:
+            nombre = "Disco del Mac"
+        elif m.startswith("/Volumes/"):
+            nombre = m[len("/Volumes/"):]
+        else:
+            continue
+        try:
+            u = psutil.disk_usage(m)
+            out.append("%s  %d%%  (%.0f GB libres de %.0f GB)" % (nombre, u.percent, u.free / 1e9, u.total / 1e9))
+        except Exception:
+            pass
+    return "\n".join(out)
+
+
+# ================= RATON =================
+ESTADO = {"izq": False}
+
+
+def pos_puntos():
+    q = _q()
+    p = q.CGEventGetLocation(q.CGEventCreate(None))
+    return p.x, p.y
+
+
+def _limites():
+    q = _q()
+    try:
+        err, ids, n = q.CGGetActiveDisplayList(16, None, None)
+        rects = [q.CGDisplayBounds(i) for i in ids[:n]]
+    except Exception:
+        rects = []
+    if not rects:
+        rects = [q.CGDisplayBounds(q.CGMainDisplayID())]
+    x0 = min(r.origin.x for r in rects)
+    y0 = min(r.origin.y for r in rects)
+    x1 = max(r.origin.x + r.size.width for r in rects)
+    y1 = max(r.origin.y + r.size.height for r in rects)
+    return x0, y0, x1, y1
+
+
+def _post(ev):
+    q = _q()
+    q.CGEventPost(q.kCGHIDEventTap, ev)
+
+
+def raton_mover(dx, dy):
+    q = _q()
+    x, y = pos_puntos()
+    x0, y0, x1, y1 = _limites()
+    nx = min(max(x + dx, x0), x1 - 1)
+    ny = min(max(y + dy, y0), y1 - 1)
+    if ESTADO["izq"]:
+        tipo = q.kCGEventLeftMouseDragged
+    else:
+        tipo = q.kCGEventMouseMoved
+    ev = q.CGEventCreateMouseEvent(None, tipo, (nx, ny), q.kCGMouseButtonLeft)
+    q.CGEventSetIntegerValueField(ev, q.kCGMouseEventDeltaX, int(dx))
+    q.CGEventSetIntegerValueField(ev, q.kCGMouseEventDeltaY, int(dy))
+    _post(ev)
+
+
+def _botones():
+    q = _q()
+    return {
+        "izq": (q.kCGEventLeftMouseDown, q.kCGEventLeftMouseUp, q.kCGMouseButtonLeft),
+        "der": (q.kCGEventRightMouseDown, q.kCGEventRightMouseUp, q.kCGMouseButtonRight),
+        "medio": (q.kCGEventOtherMouseDown, q.kCGEventOtherMouseUp, q.kCGMouseButtonCenter),
+    }
+
+
+def _evento_boton(tipo, boton, clics=1):
+    q = _q()
+    ev = q.CGEventCreateMouseEvent(None, tipo, pos_puntos(), boton)
+    q.CGEventSetIntegerValueField(ev, q.kCGMouseEventClickState, clics)
+    _post(ev)
+
+
+def raton_clic(nombre, veces=1):
+    abajo, arriba, boton = _botones()[nombre]
+    for i in range(veces):
+        _evento_boton(abajo, boton, i + 1)
+        _evento_boton(arriba, boton, i + 1)
+        if veces > 1:
+            time.sleep(0.05)
+
+
+def raton_izq(pulsado):
+    abajo, arriba, boton = _botones()["izq"]
+    _evento_boton(abajo if pulsado else arriba, boton)
+    ESTADO["izq"] = bool(pulsado)
+
+
+def raton_scroll(pasos):
+    q = _q()
+    ev = q.CGEventCreateScrollWheelEvent(None, q.kCGScrollEventUnitLine, 1, int(pasos) * 3)
+    _post(ev)
+
+
+def pos_cursor_px(ancho_img):
+    # Posicion del cursor en pixeles de la captura (las pantallas Retina tienen 2 pixeles por punto)
+    try:
+        q = _q()
+        x, y = pos_puntos()
+        b = q.CGDisplayBounds(q.CGMainDisplayID())
+        esc = float(ancho_img) / b.size.width if b.size.width else 1.0
+        return (x - b.origin.x) * esc, (y - b.origin.y) * esc
+    except Exception:
+        return None
+
+
+# ================= TECLADO =================
+# Codigos de tecla de macOS
+TECLAS = {
+    "enter": 36, "backspace": 51, "esc": 53, "tab": 48, "delete": 117, "space": 49,
+    "up": 126, "down": 125, "left": 123, "right": 124,
+}
+TECLA_CMD = 55
+TECLA_CTRL = 59
+TECLA_F11 = 103
+TECLA_Q = 12
+
+
+def pulsar(codigo, flags=0):
+    q = _q()
+    for abajo in (True, False):
+        ev = q.CGEventCreateKeyboardEvent(None, codigo, abajo)
+        if flags:
+            q.CGEventSetFlags(ev, flags)
+        _post(ev)
+
+
+def _mod(codigo, abajo, flags):
+    q = _q()
+    ev = q.CGEventCreateKeyboardEvent(None, codigo, abajo)
+    q.CGEventSetFlags(ev, flags if abajo else 0)
+    _post(ev)
+
+
+def combo(nombre):
+    q = _q()
+    if nombre == "alt_tab":
+        # En Mac es Cmd + Tab (cambiar a la aplicacion anterior)
+        f = q.kCGEventFlagMaskCommand
+        _mod(TECLA_CMD, True, f)
+        time.sleep(0.05)
+        pulsar(TECLAS["tab"], f)
+        time.sleep(0.05)
+        _mod(TECLA_CMD, False, 0)
+        return True
+    if nombre == "win_d":
+        # "Mostrar escritorio" (F11 en macOS)
+        pulsar(TECLA_F11, q.kCGEventFlagMaskSecondaryFn)
+        return True
+    return False
+
+
+def escribir(texto):
+    q = _q()
+    for i, linea in enumerate(texto.replace("\r", "").split("\n")):
+        if i > 0:
+            pulsar(TECLAS["enter"])
+        for c in linea:
+            n = len(c.encode("utf-16-le")) // 2
+            for abajo in (True, False):
+                ev = q.CGEventCreateKeyboardEvent(None, 0, abajo)
+                q.CGEventKeyboardSetUnicodeString(ev, n, c)
+                _post(ev)
+            time.sleep(0.004)
+
+
+# ================= TECLAS MULTIMEDIA =================
+MULTIMEDIA = {"play": 16, "next": 17, "prev": 18}
+
+
+def tecla_multimedia(nombre):
+    from AppKit import NSEvent
+    codigo = MULTIMEDIA[nombre]
+    for estado in (0xA, 0xB):
+        ev = NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
+            14, (0, 0), estado << 8, 0, 0, None, 8, (codigo << 16) | (estado << 8), -1)
+        _post(ev.CGEvent())
+        time.sleep(0.02)
+
+
+# ================= VOLUMEN =================
+def vol_leer():
+    ok, out = osa("set s to get volume settings",
+                  'return ((output volume of s) as text) & "," & ((output muted of s) as text)')
+    try:
+        a, b = out.split(",")
+        return dict(real=True, nivel=int(round(float(a))), mute=(b.strip() == "true"))
+    except Exception:
+        return dict(real=False)
+
+
+def vol_operar(nivel=None, mute=None):
+    try:
+        if nivel is not None:
+            n = max(0, min(100, int(nivel)))
+            osa("set volume output volume %d" % n)
+            if mute is None and n > 0:
+                osa("set volume output muted false")
+        if mute is not None:
+            if mute == "toggle":
+                est = vol_leer()
+                if not est.get("real"):
+                    return dict(real=False)
+                mute = not est["mute"]
+            osa("set volume output muted %s" % ("true" if mute else "false"))
+        return vol_leer()
+    except Exception:
+        return dict(real=False)
+
+
+def vol_pasos(n):
+    # Una pulsacion de volumen en Windows sube o baja un 2 %; aqui igual.
+    est = vol_leer()
+    if not est.get("real"):
+        return False
+    vol_operar(nivel=max(0, min(100, est["nivel"] + 2 * n)))
+    return True
+
+
+def tecla(accion, veces=1):
+    if accion == "vol_up":
+        return vol_pasos(veces)
+    if accion == "vol_down":
+        return vol_pasos(-veces)
+    if accion == "mute":
+        return vol_operar(mute="toggle").get("real", False)
+    if accion in MULTIMEDIA:
+        for _ in range(veces):
+            tecla_multimedia(accion)
+            time.sleep(0.05)
+        return True
+    return False
+
+
+# ================= ENERGIA =================
+def bloquear():
+    q = _q()
+    try:
+        pulsar(TECLA_Q, q.kCGEventFlagMaskCommand | q.kCGEventFlagMaskControl)
+    except Exception:
+        _correr(["pmset", "displaysleepnow"], 10)
+
+
+APAGAR = ["osascript", "-e", 'tell application "System Events" to shut down']
+REINICIAR = ["osascript", "-e", 'tell application "System Events" to restart']
+SUSPENDER = ["pmset", "sleepnow"]
+
+
+# ================= PORTAPAPELES =================
+def clip_leer():
+    r = _correr(["pbpaste"], 10)
+    return (r.stdout or b"").decode("utf-8", "replace")[:20000]
+
+
+def clip_escribir(texto):
+    r = _correr(["pbcopy"], 10, entrada=texto.encode("utf-8"))
+    return r.returncode == 0
+
+
+# ================= ABRIR PROGRAMAS Y CARPETAS =================
+def abrir(destino):
+    try:
+        r = _correr(["open", destino], 20)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+CARPETAS_APPS = [
+    "/Applications",
+    "/Applications/Utilities",
+    "/System/Applications",
+    "/System/Applications/Utilities",
+    os.path.join(os.path.expanduser("~"), "Applications"),
+]
+
+
+def escanear_apps():
+    res = []
+    for base in CARPETAS_APPS:
+        try:
+            nombres = sorted(os.listdir(base))
+        except Exception:
+            continue
+        for f in nombres:
+            if f.lower().endswith(".app") and not f.startswith("."):
+                res.append((f[:-4], os.path.join(base, f)))
+    return res
+
+
+# Procesos de macOS que no se pueden cerrar desde el movil (en minusculas)
+PROTEGIDOS = {
+    "kernel_task", "launchd", "windowserver", "loginwindow", "finder", "dock", "systemuiserver",
+    "controlcenter", "coreaudiod", "mds", "mds_stores", "mdworker", "mdworker_shared", "cfprefsd",
+    "distnoted", "securityd", "trustd", "opendirectoryd", "logd", "syslogd", "notifyd", "configd",
+    "powerd", "coreservicesd", "sharingd", "bluetoothd", "airportd", "hidd", "usernoted",
+    "python", "python3", "python3.12", "panelpc", "terminal", "tailscale", "tailscaled",
+    "io.tailscale.ipn.macsys.network-extension", "io.tailscale.ipn.macos.network-extension",
+}
+
+
+# ================= PERMISOS =================
+def permisos(pedir=True):
+    """Devuelve (accesibilidad, grabacion_pantalla). Si pedir, macOS muestra su aviso."""
+    acc = None
+    pant = None
+    try:
+        import HIServices
+        if pedir:
+            acc = bool(HIServices.AXIsProcessTrustedWithOptions({"AXTrustedCheckOptionPrompt": True}))
+        else:
+            acc = bool(HIServices.AXIsProcessTrusted())
+    except Exception:
+        pass
+    try:
+        q = _q()
+        pant = bool(q.CGPreflightScreenCaptureAccess())
+        if not pant and pedir:
+            q.CGRequestScreenCaptureAccess()
+    except Exception:
+        pass
+    return acc, pant

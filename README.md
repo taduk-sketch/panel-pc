@@ -1,12 +1,12 @@
 # Panel PC
 
-Monitoriza y controla tu **PC con Windows desde el móvil Android**: temperaturas, procesos, volumen, apagado programado, ratón y teclado remotos, archivos, portapapeles y control por voz. Gratis, sin nubes de terceros y sin IA de pago: todo corre en tu propio PC.
+Monitoriza y controla tu **PC con Windows o tu Mac desde el móvil Android**: temperaturas, procesos, volumen, apagado programado, ratón y teclado remotos, archivos, portapapeles y control por voz. Gratis, sin nubes de terceros y sin servicios de pago: todo corre en tu propio ordenador.
 
 > Proyecto personal y de código abierto. No está afiliado a ninguna empresa.
 
 ## Qué hace
 
-- **Monitor**: CPU, GPU (NVIDIA), RAM, VRAM, disco y red, con gráficas e historial guardado en el PC. Alertas por temperatura y uso.
+- **Monitor**: CPU, GPU (NVIDIA; en Mac se oculta), RAM, VRAM, disco y red, con gráficas e historial guardado en el PC. Alertas por temperatura y uso.
 - **Procesos**: lista con buscador y colores por consumo; cerrar procesos con PIN.
 - **Control**: volumen real, música, abrir programas, bloquear/suspender/reiniciar/apagar (con PIN y cuenta atrás), **apagado programado**, botones propios (secuencias de acciones).
 - **Remoto**: ver la pantalla, ratón, teclado, atajos.
@@ -19,14 +19,14 @@ Monitoriza y controla tu **PC con Windows desde el móvil Android**: temperatura
 ## Cómo funciona
 
 ```
- Móvil (app Android = WebView)  ──Tailscale (cifrado)──►  PC con Windows (servidor Python/Flask, puerto 5000)
+ Móvil (app Android = WebView)  ──Tailscale (cifrado)──►  PC con Windows o Mac (servidor Python/Flask, puerto 5000)
 ```
 
 El PC ejecuta un pequeño servidor (`app.py`). La app del móvil es una ventana a ese servidor. La conexión va por [Tailscale](https://tailscale.com) (VPN privada gratuita), de modo que **nada se abre a Internet**.
 
 ## Instalación en el PC (un clic)
 
-Requisitos: Windows 10/11 y conexión a Internet. (Versión para Mac: en preparación.)
+Requisitos: Windows 10/11 y conexión a Internet. (¿Tienes un Mac? Mira la sección siguiente.)
 
 1. Ve a [**Releases**](https://github.com/taduk-sketch/panel-pc/releases/latest) y descarga **`PanelPC_Instalador.exe`** (y el `.apk` para el móvil).
 2. Doble clic en `PanelPC_Instalador.exe`. Si Windows muestra "Windows protegió su PC", pulsa *Más información* → *Ejecutar de todos modos* (el programa no está firmado digitalmente; el código completo está en este repositorio).
@@ -46,6 +46,29 @@ Notas:
 - Los datos se guardan en `%USERPROFILE%\panel`, la misma carpeta con cualquiera de los métodos, así que no pierdes tu PIN ni tus botones al cambiar de uno a otro.
 - `PanelPC.exe` (el programa instalado) arranca el panel si no está encendido y, si ya lo está, lo comprueba. Opciones: `--parar`, `--autoinicio`, `--sin-autoinicio`, `--desinstalar`.
 - Al no estar firmado, tu antivirus puede avisar de "editor desconocido". Es normal en programas pequeños y gratuitos.
+
+## Instalación en un Mac (un clic)
+
+Requisitos: macOS 11 o más nuevo y conexión a Internet. Probado en un Mac con Intel; en los Mac con chip de Apple (M1, M2…) funciona con Rosetta, que macOS instala solo si hace falta.
+
+1. Ve a [**Releases**](https://github.com/taduk-sketch/panel-pc/releases/latest) y descarga **`PanelPC_Mac.dmg`** (y el `.apk` para el móvil).
+2. Abre el `.dmg` y haz doble clic en **Panel PC**.
+3. Como la app no está firmada por Apple (hace falta una cuenta de pago), macOS dirá que no puede comprobarla. Ve a **Ajustes del Sistema → Privacidad y seguridad**, baja hasta el final y pulsa **Abrir igualmente**. Vuelve a abrir Panel PC. Solo pasa la primera vez.
+4. Sigue los pasos. La app:
+   - se copia sola a **Aplicaciones**;
+   - deja el panel funcionando en segundo plano (y te ofrece arrancarlo al encender el Mac);
+   - te lleva a los ajustes para activar **Accesibilidad** y **Grabación de pantalla** (ratón, teclado y ver la pantalla);
+   - si el puerto 5000 está ocupado por el **Receptor AirPlay**, te dice cómo desactivarlo;
+   - si falta **Tailscale**, abre la App Store para instalarlo;
+   - al final muestra la comprobación de todo, la **dirección** (empieza por `100.`) y el **código de emparejamiento**.
+
+**Ver el estado, parar o desinstalar con un clic:** abre *Panel PC* desde Aplicaciones. Con *Desinstalar…* se quita la app, el arranque automático y tu configuración (`~/panel`). Tailscale no se toca. Los archivos recibidos (`PanelPC_Archivos`) tampoco.
+
+Notas para Mac:
+- Por seguridad, en Mac el panel **solo acepta conexiones de Tailscale** y del propio Mac (en Windows lo hace el cortafuegos).
+- Sin NVIDIA no hay datos de GPU, y macOS no deja leer la temperatura de la CPU sin permisos de administrador: esas tarjetas se ocultan.
+- Si actualizas a una versión nueva, puede que macOS vuelva a pedir los permisos de Accesibilidad y Grabación de pantalla.
+- **Para desarrolladores:** `1_PC/Iniciar_Panel_Mac.command` arranca el panel con Python (Terminal). `1_PC/Crear_INSTALADOR_Mac.command` crea el `.dmg` en `Paquete_Usuario`.
 
 ## Instalación en el móvil
 
@@ -71,22 +94,22 @@ Este programa **controla tu ordenador** (ratón, teclado, apagado, archivos, pan
 | Carpeta | Contenido |
 |---|---|
 | `INSTALAR_PANEL_PC.bat` | Instalador de un clic |
-| `1_PC/` | Servidor (`app.py`) y scripts de Windows |
+| `1_PC/` | Servidor (`app.py`), scripts de Windows y de Mac (`sistema_mac.py`, `panel_mac.py`) |
 | `2_Movil/` | Código de la app Android (Kotlin) e iconos |
 | `3_Seguridad/` | Script del cortafuegos y notas |
 | `4_Notas/` | Manual de uso y guía para reinstalar |
 
 ## Limitaciones conocidas
 
-- Solo Windows en el PC y solo Android en el móvil.
+- En el ordenador, Windows o macOS; en el móvil, solo Android.
 - Temperatura/vatios de CPU requieren [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (opcional). GPU: NVIDIA (`nvidia-smi`).
 - El reconocimiento de voz usa el de Android y el idioma está en español.
 - Aún no está en Google Play.
 
 ## English (short)
 
-Panel PC lets you monitor and control a Windows PC from an Android phone over a private Tailscale connection: stats, processes, volume, scheduled shutdown, remote mouse/keyboard, file transfer, clipboard and Spanish voice commands. Run `INSTALAR_PANEL_PC.bat` on the PC, install the APK on the phone, enter the PC's Tailscale address. **It controls your computer: use a strong PIN and never expose port 5000 to the Internet.**
+Panel PC lets you monitor and control a Windows PC or a Mac from an Android phone over a private Tailscale connection: stats, processes, volume, scheduled shutdown, remote mouse/keyboard, file transfer, clipboard and Spanish voice commands. Run `PanelPC_Instalador.exe` on Windows or open `PanelPC_Mac.dmg` on a Mac, install the APK on the phone, enter the PC's Tailscale address. **It controls your computer: use a strong PIN and never expose port 5000 to the Internet.**
 
 ## Licencia
 
-MIT. Ver `LICENSE`.
+PolyForm Noncommercial 1.0.0: uso libre y gratuito, sin fines comerciales. Ver `LICENSE`.

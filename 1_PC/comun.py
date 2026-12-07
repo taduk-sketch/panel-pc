@@ -9,7 +9,7 @@ import shutil
 import tempfile
 import subprocess
 
-VERSION = "1.8"
+VERSION = "1.9"
 NOMBRE = "Panel PC"
 PUERTO = 5000
 

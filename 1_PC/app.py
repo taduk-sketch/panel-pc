@@ -1,4 +1,5 @@
 import os
+import sys
 import time
 import hmac
 import ctypes
@@ -23,6 +24,14 @@ from flask import Flask, jsonify, request, Response, send_from_directory
 # Carpeta de datos (PIN, botones, registro). Con el .exe se fija desde fuera;
 # con "py app.py" es la carpeta donde esta este archivo.
 DATOS_DIR = os.environ.get("PANELPC_DATOS") or os.path.dirname(os.path.abspath(__file__))
+os.makedirs(DATOS_DIR, exist_ok=True)
+
+# En un Mac se usan las funciones de sistema_mac.py; en Windows todo sigue igual.
+ES_MAC = sys.platform == "darwin"
+if ES_MAC:
+    import sistema_mac as mac
+else:
+    mac = None
 
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -43,6 +52,23 @@ LANZADORES = {
     "spotify": ("Spotify", "spotify:"),
     "chrome": ("Chrome", "chrome.exe"),
 }
+if ES_MAC:
+    LANZADORES = {
+        "steam": ("Steam", "steam://open/main"),
+        "discord": ("Discord", "discord://"),
+        "spotify": ("Spotify", "spotify:"),
+        "chrome": ("Chrome", "/Applications/Google Chrome.app"),
+        "safari": ("Safari", "/Applications/Safari.app"),
+    }
+
+# Extension de los accesos que se pueden anadir (accesos directos en Windows, apps en Mac)
+EXT_ACCESO = ".app" if ES_MAC else ".lnk"
+
+def abrir_destino(destino):
+    if ES_MAC:
+        return mac.abrir(destino)
+    os.startfile(destino)
+    return True
 
 ARCHIVO = os.path.join(DATOS_DIR, "accesos.json")
 CARPETAS_INICIO = [
@@ -79,6 +105,15 @@ def guardar_ocultos(d):
 def escanear():
     res = {}
     vistos = set()
+    if ES_MAC:
+        for nombre, ruta in mac.escanear_apps():
+            bajo = nombre.lower()
+            if "uninstall" in bajo or "desinstal" in bajo or bajo in vistos:
+                continue
+            vistos.add(bajo)
+            ident = hashlib.md5(ruta.lower().encode("utf-8", "ignore")).hexdigest()[:10]
+            res[ident] = (nombre, ruta)
+        return res
     for base in CARPETAS_INICIO:
         if not base or not os.path.isdir(base):
             continue
@@ -227,7 +262,9 @@ def u32():
 class POINT(ctypes.Structure):
     _fields_ = [("x", ctypes.c_int32), ("y", ctypes.c_int32)]
 
-def pos_cursor():
+def pos_cursor(ancho_img=None):
+    if ES_MAC:
+        return mac.pos_cursor_px(ancho_img or 1)
     try:
         p = POINT()
         u32().GetCursorPos(ctypes.byref(p))
@@ -253,8 +290,13 @@ TECLAS_VK = {
     "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
 }
 COMBOS = {"alt_tab": [0x12, 0x09], "win_d": [0x5B, 0x44]}
+if ES_MAC:
+    TECLAS_VK = dict(mac.TECLAS)
 
 def pulsar_vk(vk):
+    if ES_MAC:
+        mac.pulsar(vk)
+        return
     u = u32()
     u.keybd_event(vk, 0, 0, 0)
     u.keybd_event(vk, 0, 2, 0)
@@ -267,6 +309,9 @@ def presionar_combo(vks):
         u.keybd_event(v, 0, 2, 0)
 
 def escribir_texto(texto):
+    if ES_MAC:
+        mac.escribir(texto)
+        return
     u = u32()
     for i, linea in enumerate(texto.replace("\r", "").split("\n")):
         if i > 0:
@@ -404,6 +449,8 @@ def grupos_lhm(arbol, tipo_hw, prefijo=""):
     return [dict(titulo=prefijo + TITULOS_LHM.get(g, g), filas=grupos[g]) for g in orden]
 
 def nombre_cpu():
+    if ES_MAC:
+        return mac.nombre_cpu()
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
@@ -483,8 +530,12 @@ COMANDOS = {
     "uptime": "Tiempo encendido",
     "tareas": "Admin. de tareas",
 }
+if ES_MAC:
+    COMANDOS["tareas"] = "Monitor de actividad"
 
 def codificacion_consola():
+    if ES_MAC:
+        return "utf-8"
     try:
         return "cp" + str(ctypes.windll.kernel32.GetOEMCP())
     except Exception:
@@ -495,7 +546,29 @@ def correr(args, timeout=15):
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return r.stdout.decode(codificacion_consola(), "replace").strip()
 
+def hacer_comando_mac(clave):
+    if clave == "ip":
+        lineas = []
+        for nombre, dirs in psutil.net_if_addrs().items():
+            for d in dirs:
+                if d.family == socket.AF_INET and not d.address.startswith("127."):
+                    lineas.append("%s: %s" % (nombre, d.address))
+        return "\n".join(lineas) or "No encontrada"
+    if clave == "ping":
+        return "\n".join(correr(["ping", "-c", "3", "8.8.8.8"], 20).splitlines()[-4:])
+    if clave == "dns":
+        correr(["dscacheutil", "-flushcache"])
+        return "Cache DNS vaciada"
+    if clave == "discos":
+        return mac.discos_texto(psutil) or "Sin datos"
+    if clave == "tareas":
+        mac.abrir("/System/Applications/Utilities/Activity Monitor.app")
+        return "Abierto en el Mac"
+    return None
+
 def hacer_comando(clave):
+    if ES_MAC and clave != "uptime":
+        return hacer_comando_mac(clave)
     if clave == "ip":
         lineas = [l.strip() for l in correr(["ipconfig"]).splitlines() if "IPv4" in l]
         return "\n".join(lineas) or "No encontrada"
@@ -528,8 +601,21 @@ ENERGIA = {
     "suspender": (["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"], "Suspendiendo..."),
     "bloquear": (["rundll32.exe", "user32.dll,LockWorkStation"], "Bloqueando..."),
 }
+if ES_MAC:
+    ENERGIA = {
+        "apagar": (mac.APAGAR, "El Mac se apagara en 20 segundos"),
+        "reiniciar": (mac.REINICIAR, "El Mac se reiniciara en 20 segundos"),
+        "suspender": (mac.SUSPENDER, "Suspendiendo..."),
+        "bloquear": (mac.bloquear, "Bloqueando..."),
+    }
 
 def ejecutar(args):
+    if callable(args):
+        try:
+            args()
+        except Exception:
+            pass
+        return
     try:
         subprocess.run(args, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except Exception:
@@ -546,6 +632,8 @@ PROTEGIDOS = {
     "dwm.exe", "explorer.exe", "fontdrvhost.exe", "audiodg.exe", "conhost.exe",
     "python.exe", "pythonw.exe", "py.exe", "cmd.exe", "nvidia-smi.exe",
 }
+if ES_MAC:
+    PROTEGIDOS = set(mac.PROTEGIDOS)
 
 app = Flask(__name__)
 
@@ -564,10 +652,16 @@ def _ip(texto):
     except Exception:
         return None
 
+# En Mac no hay regla de cortafuegos por red como en Windows: el propio panel
+# deja entrar solo a este equipo y a Tailscale. PANELPC_RED_LOCAL=1 permite la red de casa.
+SOLO_TAILSCALE = ES_MAC and os.environ.get("PANELPC_RED_LOCAL") != "1"
+
 def ip_permitida(texto):
     ip = _ip(texto)
     if ip is None:
         return False
+    if SOLO_TAILSCALE:
+        return ip.is_loopback or ip in RED_TAILSCALE
     return ip.is_loopback or ip.is_private or ip.is_link_local or ip in RED_TAILSCALE
 
 def es_local():
@@ -885,15 +979,15 @@ PAGE = """
           <div class="sub"><span id="ctemp">..</span> &middot; <span id="cwatts">..</span></div>
           <canvas id="c_cpu" class="mini"></canvas>
         </div>
-        <div class="tile tap" onclick="verDetalle('gpu')">
+        <div class="tile tap" id="t_gpu" onclick="verDetalle('gpu')">
           <div class="label">GPU <span class="mas">Detalle &#8250;</span></div>
           <div class="value" id="gpu" style="color:#76ff03">..</div>
           <div class="sub"><span id="temp">..</span> &middot; <span id="watts">..</span></div>
           <canvas id="c_gpu" class="mini"></canvas>
         </div>
         <div class="tile"><div class="label">RAM</div><div class="value" id="ram" style="color:#b388ff">..</div><div class="small" id="ramdet"></div></div>
-        <div class="tile"><div class="label">VRAM</div><div class="value" id="vram" style="color:#40c4ff">..</div><div class="small" id="vramdet"></div></div>
-        <div class="tile"><div class="label">Disco C:</div><div class="value" id="disk" style="color:#eeeeee">..</div></div>
+        <div class="tile" id="t_vram"><div class="label">VRAM</div><div class="value" id="vram" style="color:#40c4ff">..</div><div class="small" id="vramdet"></div></div>
+        <div class="tile"><div class="label" id="disk_lbl">Disco C:</div><div class="value" id="disk" style="color:#eeeeee">..</div></div>
         <div class="tile"><div class="label">Red</div><div class="sub" style="color:#40c4ff">&#9660; <span id="down">..</span></div><div class="sub" style="color:#b388ff">&#9650; <span id="up">..</span></div></div>
       </div>
       <div class="tile" style="margin-bottom:10px">
@@ -911,8 +1005,10 @@ PAGE = """
           <button id="hr_60" class="on" onclick="histRango(60)">1 Hora</button>
           <button id="hr_360" onclick="histRango(360)">6 Horas</button>
         </div>
+        <div id="h_gpu_caja">
         <div class="small">GPU temperatura</div><canvas id="h_gt" class="mini" style="height:60px"></canvas>
         <div class="small" style="margin-top:6px">GPU uso</div><canvas id="h_gu" class="mini" style="height:60px"></canvas>
+        </div>
         <div class="small" style="margin-top:6px">CPU uso</div><canvas id="h_cu" class="mini" style="height:60px"></canvas>
         <div class="small" id="hist_max" style="margin-top:6px"></div>
       </div>
@@ -1728,10 +1824,14 @@ async function cargarHistorial() {
       return;
     }
     set('hist_cubre', d.cubre + ' min de datos');
-    draw('h_gt', d.gpu_temp, '255,145,0', 100);
-    draw('h_gu', d.gpu, '118,255,3', 100);
     draw('h_cu', d.cpu, '0,255,170', 100);
-    set('hist_max', 'Maximos: GPU ' + d.max_gpu_temp + ' °C (a las ' + d.max_gpu_temp_h + '), uso GPU ' + d.max_gpu + ' %, uso CPU ' + d.max_cpu + ' %');
+    if (hayGpu) {
+      draw('h_gt', d.gpu_temp, '255,145,0', 100);
+      draw('h_gu', d.gpu, '118,255,3', 100);
+      set('hist_max', 'Maximos: GPU ' + d.max_gpu_temp + ' °C (a las ' + d.max_gpu_temp_h + '), uso GPU ' + d.max_gpu + ' %, uso CPU ' + d.max_cpu + ' %');
+    } else {
+      set('hist_max', 'Maximo: uso CPU ' + d.max_cpu + ' %');
+    }
   } catch (e) {}
 }
 
@@ -2082,7 +2182,9 @@ async function cargarResumen() {
     c.appendChild(filaResumen('Nucleos', d.nucleos + ' nucleos, ' + d.hilos + ' hilos'));
     if (d.gpu_nombre) c.appendChild(filaResumen('Grafica', d.gpu_nombre));
     c.appendChild(filaResumen('Memoria', d.ram_total + ' GB'));
-    c.appendChild(filaResumen('Disco C:', d.disco_libre + ' GB libres de ' + d.disco_total));
+    const ndisco = d.disco_nombre || 'Disco C:';
+    set('disk_lbl', ndisco);
+    c.appendChild(filaResumen(ndisco, d.disco_libre + ' GB libres de ' + d.disco_total));
     c.appendChild(filaResumen('Encendido hace', fmtTiempo(d.arranque)));
     if (d.ip) c.appendChild(filaResumen('IP del PC', d.ip));
     const t = document.getElementById('resumen_top');
@@ -3042,7 +3144,7 @@ function guardarUmbrales() {
 
 function revisarAlertas(d) {
   const m = [];
-  if (d.gpu_temp >= umbrales.gpu) m.push('GPU ' + d.gpu_temp + ' °C');
+  if (d.gpu_ok !== false && d.gpu_temp >= umbrales.gpu) m.push('GPU ' + d.gpu_temp + ' °C');
   if (d.cpu_temp !== null && d.cpu_temp >= umbrales.cpu) m.push('CPU ' + d.cpu_temp + ' °C');
   if (d.ram >= umbrales.ram) m.push('RAM ' + d.ram + ' %');
   const b = document.getElementById('alerta');
@@ -3206,6 +3308,7 @@ async function cargarDetalle() {
       set('dcpu_freq', d.freq ? d.freq + ' MHz' : '—');
       pintarNucleos(d.por_nucleo);
       renderGrupos('cpu_datos', [{ titulo: 'General', filas: d.datos }].concat(d.grupos));
+      if (d.aviso) document.getElementById('cpu_aviso').textContent = d.aviso;
       document.getElementById('cpu_aviso').style.display = d.lhm ? 'none' : 'block';
     } else if (vista === 'gpu') {
       const r = await fetch('/api/gpu_detalle');
@@ -3235,12 +3338,24 @@ function maximo(a, minimo) {
   return Math.max(minimo, Math.max.apply(null, a.length ? a : [0]));
 }
 
+// Sin tarjeta NVIDIA (por ejemplo en un Mac) se ocultan GPU y VRAM
+let hayGpu = true;
+function mostrarGpu(si) {
+  if (si === hayGpu) return;
+  hayGpu = si;
+  ['t_gpu', 't_vram', 'h_gpu_caja'].forEach(function (id) {
+    const e = document.getElementById(id);
+    if (e) e.style.display = si ? '' : 'none';
+  });
+}
+
 async function load() {
   try {
     const r = await fetch('/api/metrics');
     const d = await r.json();
     conexionOk(r.ok);
     if (d.vram_total) vramTotal = d.vram_total;
+    mostrarGpu(d.gpu_ok !== false);
     const tc = d.cpu_temp === null ? '—' : d.cpu_temp + ' °C';
     const wc = d.cpu_watts === null ? '—' : d.cpu_watts + ' W';
     set('cpu', d.cpu + ' %');
@@ -3497,8 +3612,12 @@ def num(x):
     except Exception:
         return 0.0
 
+GPU_HAY = {"si": None}
+
 def gpu_data():
-    vacio = dict(gpu=0, gpu_temp=0, gpu_watts=0, vram_used=0, vram_total=0, fan=0)
+    vacio = dict(gpu=0, gpu_temp=0, gpu_watts=0, vram_used=0, vram_total=0, fan=0, gpu_ok=False)
+    if GPU_HAY["si"] is False:
+        return vacio
     try:
         out = subprocess.check_output(
             ["nvidia-smi",
@@ -3514,9 +3633,21 @@ def gpu_data():
             vram_used=round(num(v[3]) / 1024, 1),
             vram_total=round(num(v[4]) / 1024, 1),
             fan=round(num(v[5])),
+            gpu_ok=True,
         )
+    except FileNotFoundError:
+        # no hay nvidia-smi: no se vuelve a intentar en cada lectura
+        GPU_HAY["si"] = False
+        return vacio
     except Exception:
         return vacio
+
+def tecla_sistema(accion, veces=1):
+    # vol_up, vol_down, mute, play, next, prev
+    if ES_MAC:
+        mac.tecla(accion, veces)
+    else:
+        pulsar_tecla(TECLAS[accion], veces)
 
 def pulsar_tecla(codigo, veces):
     u = u32()
@@ -3525,13 +3656,16 @@ def pulsar_tecla(codigo, veces):
         u.keybd_event(codigo, 0, 2, 0)
         time.sleep(0.03)
 
+DISCO = mac.DISCO if ES_MAC else "C:\\"
+NOMBRE_DISCO = "Disco" if ES_MAC else "Disco C:"
+
 @app.route("/")
 def home():
     return PAGE
 
 def datos_metricas(con_red=True):
     mem = psutil.virtual_memory()
-    disk = psutil.disk_usage("C:\\")
+    disk = psutil.disk_usage(DISCO)
     data = dict(
         cpu=psutil.cpu_percent(interval=0.3),
         ram=mem.percent,
@@ -3613,7 +3747,7 @@ def tecla():
         return jsonify(ok=False, msg="Accion desconocida"), 400
     try:
         veces = max(1, min(10, int(datos.get("veces", 1))))
-        pulsar_tecla(TECLAS[accion], veces)
+        tecla_sistema(accion, veces)
         return jsonify(ok=True, msg="OK")
     except Exception as e:
         return jsonify(ok=False, msg="No se pudo: " + str(e)), 500
@@ -3623,11 +3757,13 @@ def energia():
     datos = request.get_json(silent=True) or {}
     accion = str(datos.get("accion", ""))
     if accion == "cancelar":
-        habia = PROG["accion"] is not None
+        habia = PROG["accion"] is not None or CUENTA["timer"] is not None
         registrar("ENERGIA", "cancelar")
         prog_cancelar()
         if habia:
             return jsonify(ok=True, msg="Cancelado")
+        if ES_MAC:
+            return jsonify(ok=True, msg="No habia nada que cancelar")
         try:
             r = subprocess.run(["shutdown", "/a"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             if r.returncode == 0:
@@ -3642,6 +3778,10 @@ def energia():
         return jsonify(ok=False, msg="Accion desconocida"), 400
     args, msg = ENERGIA[accion]
     registrar("ENERGIA", accion)
+    if ES_MAC and accion in ("apagar", "reiniciar"):
+        # macOS no tiene cuenta atras propia: se espera 20 s aqui y se puede cancelar
+        cuenta_lanzar(args, 20)
+        return jsonify(ok=True, msg=msg, cuenta=True)
     threading.Timer(0.5, ejecutar, args=(args,)).start()
     return jsonify(ok=True, msg=msg, cuenta=accion in ("apagar", "reiniciar"))
 
@@ -3664,7 +3804,7 @@ def cpu_detalle():
         ["Hilos logicos", str(psutil.cpu_count())],
     ]
     if f and f.max:
-        datos.append(["Frecuencia maxima (Windows)", "%d MHz" % round(f.max)])
+        datos.append(["Frecuencia maxima (sistema)", "%d MHz" % round(f.max)])
     datos += [
         ["Procesos", str(len(psutil.pids()))],
         ["Hilos en ejecucion", str(hilos)],
@@ -3678,7 +3818,8 @@ def cpu_detalle():
                    if x["tipo"].startswith("clock") and x["nombre"].lower().startswith(("core", "cpu core"))]
         if relojes:
             freq = round(max(relojes))
-    return jsonify(ok=True, nombre=nombre_cpu(), freq=freq, lhm=bool(arbol),
+    aviso = "En el Mac no se pueden leer las temperaturas ni la potencia de la CPU." if ES_MAC else ""
+    return jsonify(ok=True, nombre=nombre_cpu(), freq=freq, lhm=bool(arbol), aviso=aviso,
                    por_nucleo=[round(x) for x in psutil.cpu_percent(interval=None, percpu=True)],
                    datos=datos, grupos=grupos)
 
@@ -3687,6 +3828,8 @@ def gpu_detalle():
     try:
         d = gpu_detalle_xml()
     except FileNotFoundError:
+        if ES_MAC:
+            return jsonify(ok=False, msg="Este Mac no tiene una tarjeta NVIDIA: no hay datos de GPU")
         return jsonify(ok=False, msg="No se encuentra nvidia-smi (necesitas una tarjeta NVIDIA con sus drivers)")
     except Exception:
         return jsonify(ok=False, msg="No se pudo leer la GPU")
@@ -3810,18 +3953,23 @@ def texto_resumen(m):
     t = "La CPU está al %s por ciento" % n_es(m["cpu"])
     if m["cpu_temp"] is not None:
         t += " y a %s grados" % n_es(m["cpu_temp"])
-    t += ". La GPU está al %s por ciento y a %s grados. La memoria RAM está al %s por ciento." % (
-        n_es(m["gpu"]), n_es(m["gpu_temp"]), n_es(m["ram"]))
+    if m.get("gpu_ok"):
+        t += ". La GPU está al %s por ciento y a %s grados" % (n_es(m["gpu"]), n_es(m["gpu_temp"]))
+    t += ". La memoria RAM está al %s por ciento." % n_es(m["ram"])
     return t
 
 def texto_comp(m, comp, met):
     if comp == "cpu":
         if met == "temp":
             if m["cpu_temp"] is None:
+                if ES_MAC:
+                    return "En el Mac no puedo leer la temperatura de la CPU."
                 return "No puedo leer la temperatura de la CPU. Abre LibreHardwareMonitor como administrador."
             return "La CPU está a %s grados." % n_es(m["cpu_temp"])
         if met == "watts":
             if m["cpu_watts"] is None:
+                if ES_MAC:
+                    return "En el Mac no puedo leer el consumo de la CPU."
                 return "No puedo leer el consumo de la CPU. Abre LibreHardwareMonitor como administrador."
             return "La CPU está gastando %s vatios." % n_es(m["cpu_watts"])
         extra = []
@@ -3830,6 +3978,8 @@ def texto_comp(m, comp, met):
         if m["cpu_watts"] is not None:
             extra.append("gastando %s vatios" % n_es(m["cpu_watts"]))
         return "La CPU está al %s por ciento%s." % (n_es(m["cpu"]), (", " + " y ".join(extra)) if extra else "")
+    if comp in ("gpu", "vram") and not m.get("gpu_ok"):
+        return "No hay datos de la tarjeta gráfica en este equipo."
     if comp == "gpu":
         if met == "temp":
             return "La GPU está a %s grados." % n_es(m["gpu_temp"])
@@ -3845,7 +3995,7 @@ def texto_comp(m, comp, met):
         return "La memoria RAM está al %s por ciento: %s gigas de %s." % (
             n_es(m["ram"]), n_es(m["ram_used"], 1), n_es(m["ram_total"], 1))
     if comp == "disco":
-        return "El disco C está al %s por ciento." % n_es(m["disk"])
+        return "El disco%s está al %s por ciento." % ("" if ES_MAC else " C", n_es(m["disk"]))
     if comp == "red":
         return "Bajada a %s y subida a %s." % (red_txt(m["net_down"]), red_txt(m["net_up"]))
     return None
@@ -3879,7 +4029,10 @@ def consultar(S):
         partes = []
         if m["cpu_temp"] is not None:
             partes.append("la CPU a %s grados" % n_es(m["cpu_temp"]))
-        partes.append("la GPU a %s grados" % n_es(m["gpu_temp"]))
+        if m.get("gpu_ok"):
+            partes.append("la GPU a %s grados" % n_es(m["gpu_temp"]))
+        if not partes:
+            return dict(tipo="hablar", texto="En este equipo no puedo leer las temperaturas.")
         return dict(tipo="hablar", texto="Ahora mismo " + " y ".join(partes) + ".")
     if comp is not None:
         return dict(tipo="hablar", texto=texto_comp(m, comp, met))
@@ -4091,13 +4244,7 @@ def ip_local():
 def resumen_estatico():
     if _ESTATICO:
         return _ESTATICO
-    cpu = ""
-    try:
-        import winreg
-        k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
-        cpu = str(winreg.QueryValueEx(k, "ProcessorNameString")[0]).strip()
-    except Exception:
-        cpu = platform.processor() or "CPU"
+    cpu = nombre_cpu()
     gpu = ""
     try:
         out = subprocess.check_output(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True,
@@ -4106,6 +4253,8 @@ def resumen_estatico():
     except Exception:
         gpu = ""
     win = platform.system() + " " + platform.release()
+    if ES_MAC:
+        win = mac.nombre_sistema()
     try:
         build = int(platform.version().split(".")[-1])
         if platform.system() == "Windows" and build >= 22000:
@@ -4122,12 +4271,13 @@ def resumen_estatico():
 def resumen():
     d = dict(resumen_estatico())
     try:
-        du = psutil.disk_usage("C:\\")
+        du = psutil.disk_usage(DISCO)
         d["disco_libre"] = round(du.free / 1e9)
         d["disco_total"] = round(du.total / 1e9)
     except Exception:
         d["disco_libre"] = 0
         d["disco_total"] = 0
+    d["disco_nombre"] = NOMBRE_DISCO
     d["arranque"] = int(time.time() - psutil.boot_time())
     d["ip"] = ip_local()
     try:
@@ -4198,6 +4348,8 @@ def vol_endpoint():
     return cast(iface, POINTER(IAudioEndpointVolume))
 
 def vol_operar(nivel=None, mute=None):
+    if ES_MAC:
+        return mac.vol_operar(nivel, mute)
     try:
         import comtypes
         comtypes.CoInitialize()
@@ -4244,8 +4396,30 @@ def volumen():
 
 # ================= APAGADO PROGRAMADO =================
 PROG = {"accion": None, "t": 0.0, "timer": None}
+# cuenta atras de 20 s de apagar/reiniciar en Mac (en Windows la hace "shutdown /t 20")
+CUENTA = {"timer": None}
+
+def cuenta_lanzar(args, seg):
+    tm = CUENTA.get("timer")
+    if tm:
+        tm.cancel()
+
+    def fin():
+        CUENTA["timer"] = None
+        ejecutar(args)
+
+    tm = threading.Timer(seg, fin)
+    tm.daemon = True
+    tm.start()
+    CUENTA["timer"] = tm
 
 def prog_cancelar():
+    if CUENTA.get("timer"):
+        try:
+            CUENTA["timer"].cancel()
+        except Exception:
+            pass
+        CUENTA["timer"] = None
     tm = PROG.get("timer")
     if tm:
         try:
@@ -4255,6 +4429,8 @@ def prog_cancelar():
     PROG["accion"] = None
     PROG["t"] = 0.0
     PROG["timer"] = None
+    if ES_MAC:
+        return
     try:
         subprocess.run(["shutdown", "/a"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -4284,7 +4460,7 @@ def programar():
         return jsonify(ok=False, msg="Elige entre 1 minuto y 12 horas"), 400
     prog_cancelar()
     seg = minutos * 60
-    if accion in ("apagar", "reiniciar"):
+    if accion in ("apagar", "reiniciar") and not ES_MAC:
         marca = "/s" if accion == "apagar" else "/r"
         try:
             r = subprocess.run(["shutdown", marca, "/t", str(seg)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -4294,7 +4470,7 @@ def programar():
         except Exception:
             return jsonify(ok=False, msg="Windows no pudo programarlo"), 500
     else:
-        tm = threading.Timer(seg, prog_lanzar, args=(ENERGIA["suspender"][0],))
+        tm = threading.Timer(seg, prog_lanzar, args=(ENERGIA[accion][0],))
         tm.daemon = True
         tm.start()
         PROG["timer"] = tm
@@ -4319,6 +4495,8 @@ def _ps(script, tiempo=10):
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 def clip_leer():
+    if ES_MAC:
+        return mac.clip_leer()
     r = _ps("$t = Get-Clipboard -Raw; if ($t) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t)) }")
     b64 = (r.stdout or b"").decode("ascii", "ignore").strip()
     if not b64:
@@ -4327,6 +4505,8 @@ def clip_leer():
     return base64.b64decode(b64).decode("utf-8", "replace")[:20000]
 
 def clip_escribir(texto):
+    if ES_MAC:
+        return mac.clip_escribir(texto)
     import base64
     b64 = base64.b64encode(texto.encode("utf-8")).decode("ascii")
     r = _ps("Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s')))" % b64)
@@ -4418,18 +4598,17 @@ def abrir_programa(clave):
         destino = LANZADORES[clave][1]
     else:
         v = cargar_custom().get(clave)
-        if not v or not str(v.get("ruta", "")).lower().endswith(".lnk"):
+        if not v or not str(v.get("ruta", "")).lower().endswith(EXT_ACCESO):
             return False
         destino = v["ruta"]
     try:
-        os.startfile(destino)
-        return True
+        return abrir_destino(destino)
     except Exception:
         return False
 
 def cerrar_programa(nombre):
     nombre = str(nombre).lower()
-    if "." not in nombre:
+    if "." not in nombre and not ES_MAC:
         nombre += ".exe"
     if nombre in PROTEGIDOS:
         return 0
@@ -4445,6 +4624,9 @@ def cerrar_programa(nombre):
 
 def volumen_por_teclas(n):
     n = max(0, min(100, int(n)))
+    if ES_MAC:
+        mac.vol_operar(nivel=n)
+        return
     pulsar_tecla(TECLAS["vol_down"], 50)
     time.sleep(0.2)
     if n > 0:
@@ -4467,10 +4649,10 @@ def macro_correr(pasos):
                 fijar_volumen(p["nivel"])
             elif t == "silencio":
                 est = vol_operar(mute=p["valor"])
-                if not est.get("real") and p["valor"] == "toggle":
+                if not est.get("real") and p["valor"] == "toggle" and not ES_MAC:
                     pulsar_tecla(TECLAS["mute"], 1)
             elif t == "tecla":
-                pulsar_tecla(TECLAS[p["accion"]], 1)
+                tecla_sistema(p["accion"], 1)
             elif t == "esperar":
                 time.sleep(p["seg"])
         except Exception:
@@ -4615,12 +4797,13 @@ def abrir_carpeta():
         return sin_token()
     try:
         os.makedirs(ARCH_DIR, exist_ok=True)
-        os.startfile(ARCH_DIR)
+        if not abrir_destino(ARCH_DIR):
+            raise OSError("open")
         return jsonify(ok=True, msg="Carpeta abierta en el PC")
     except Exception:
         return jsonify(ok=False, msg="No se pudo abrir la carpeta")
 
-VERSION_PANEL = "1.8"
+VERSION_PANEL = "1.9"
 
 def ip_tailscale():
     try:
@@ -4673,6 +4856,8 @@ def raton_ctl():
     registrar_poco("RATON_TECLADO", "controlando el PC con raton o teclado", 120)
     d = request.get_json(silent=True) or {}
     a = str(d.get("accion", ""))
+    if ES_MAC:
+        return raton_mac(a, d)
     try:
         u = u32()
         if a == "mover":
@@ -4701,6 +4886,28 @@ def raton_ctl():
     except Exception as e:
         return jsonify(ok=False, msg="No se pudo: " + str(e)), 500
 
+def raton_mac(a, d):
+    try:
+        if a == "mover":
+            dx = max(-300, min(300, int(d.get("dx", 0))))
+            dy = max(-300, min(300, int(d.get("dy", 0))))
+            mac.raton_mover(dx, dy)
+        elif a == "scroll":
+            mac.raton_scroll(max(-20, min(20, int(d.get("pasos", 0)))))
+        elif a in CLICS:
+            mac.raton_clic(a)
+        elif a == "doble":
+            mac.raton_clic("izq", 2)
+        elif a == "izq_down":
+            mac.raton_izq(True)
+        elif a == "izq_up":
+            mac.raton_izq(False)
+        else:
+            return jsonify(ok=False, msg="Accion desconocida"), 400
+        return jsonify(ok=True, msg="OK")
+    except Exception as e:
+        return jsonify(ok=False, msg="No se pudo: " + str(e)), 500
+
 @app.route("/api/teclado", methods=["POST"])
 def teclado_ctl():
     if not token_valido():
@@ -4723,7 +4930,10 @@ def teclado_ctl():
             c = str(d.get("combo", ""))
             if c not in COMBOS:
                 return jsonify(ok=False, msg="Combinacion desconocida"), 400
-            presionar_combo(COMBOS[c])
+            if ES_MAC:
+                mac.combo(c)
+            else:
+                presionar_combo(COMBOS[c])
         else:
             return jsonify(ok=False, msg="Accion desconocida"), 400
         return jsonify(ok=True, msg="OK")
@@ -4740,7 +4950,7 @@ def captura():
     try:
         img = ImageGrab.grab()
         ancho0 = img.width
-        pos = pos_cursor()
+        pos = pos_cursor(ancho0)
         ancho = 1000
         if img.width > ancho:
             img = img.resize((ancho, int(img.height * ancho / img.width)))
@@ -4905,17 +5115,56 @@ def abrir():
         nombre, destino = LANZADORES[clave]
     else:
         v = cargar_custom().get(clave)
-        if not v or not str(v.get("ruta", "")).lower().endswith(".lnk"):
+        if not v or not str(v.get("ruta", "")).lower().endswith(EXT_ACCESO):
             return jsonify(ok=False, msg="Programa no permitido"), 400
         nombre, destino = v.get("nombre", "?"), v["ruta"]
     try:
-        os.startfile(destino)
+        if not abrir_destino(destino):
+            raise OSError("open")
         registrar("ABRIR_PROGRAMA", nombre)
         return jsonify(ok=True, msg="Abriendo " + nombre)
     except Exception:
         return jsonify(ok=False, msg="No se pudo abrir " + nombre + " (esta instalado?)")
 
+def puerto_libre(puerto):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("0.0.0.0", puerto))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+def avisos_mac(puerto):
+    acc, pant = mac.permisos(pedir=True)
+    print("=" * 56)
+    print("  Panel PC para Mac " + VERSION_PANEL + "  (puerto " + str(puerto) + ")")
+    print("  Datos en: " + DATOS_DIR)
+    if acc is False:
+        print("  FALTA PERMISO: Accesibilidad (raton y teclado).")
+        print("  Ajustes del Sistema > Privacidad y seguridad > Accesibilidad")
+    if pant is False:
+        print("  FALTA PERMISO: Grabacion de pantalla (ver la pantalla).")
+        print("  Ajustes del Sistema > Privacidad y seguridad > Grabacion de pantalla")
+    if acc is False or pant is False:
+        print("  Activa la app desde la que lo abres (Terminal) y vuelve a abrir el panel.")
+    print("=" * 56, flush=True)
+
 def arrancar():
+    try:
+        puerto = int(os.environ.get("PANELPC_PUERTO") or 5000)
+    except Exception:
+        puerto = 5000
+    if ES_MAC:
+        avisos_mac(puerto)
+        if not puerto_libre(puerto):
+            print("")
+            print("  ERROR: el puerto " + str(puerto) + " ya esta en uso.")
+            print("  En macOS lo suele ocupar el 'Receptor AirPlay'. Desactivalo en:")
+            print("  Ajustes del Sistema > General > AirDrop y Handoff > Receptor AirPlay")
+            print("  (o cierra la otra copia del panel) y vuelve a abrirlo.", flush=True)
+            sys.exit(1)
     registrar("PANEL_INICIADO", "version " + VERSION_PANEL)
     if not pin_guardado():
         print("=" * 56)
@@ -4923,7 +5172,7 @@ def arrancar():
         print("  Escribelo en la app del movil al crear tu codigo de seguridad.")
         print("=" * 56, flush=True)
     iniciar_muestreo()
-    app.run(host="0.0.0.0", port=5000)
+    app.run(host="0.0.0.0", port=puerto)
 
 
 if __name__ == "__main__":

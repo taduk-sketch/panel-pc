@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.app.DownloadManager
 import android.net.Uri
 import android.os.Environment
+import android.graphics.Bitmap
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.widget.Toast
@@ -122,6 +123,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var webView: WebView
+    private var cargando = false
+    private val tiempoAgotado = Runnable {
+        if (cargando) {
+            cargando = false
+            webView.stopLoading()
+            mostrarSinPC()
+        }
+    }
+
+    private fun mostrarSinPC() {
+        val html = "<html><body style='background:#0b0b12;color:#fff;font-family:sans-serif;" +
+                "text-align:center;padding-top:40vh'><h2>PC no disponible</h2>" +
+                "<p style='color:#8888aa'>Reintentando...</p>" +
+                "<button onclick='PanelAndroid.cambiarPC()' style='margin-top:30px;padding:12px 22px;" +
+                "border-radius:12px;border:1px solid #556;background:transparent;color:#8cf;font-size:16px'>" +
+                "Cambiar direccion del PC</button></body></html>"
+        webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+        webView.postDelayed({
+            if (urls.isNotEmpty()) {
+                indiceUrl = (indiceUrl + 1) % urls.size
+                webView.loadUrl(urls[indiceUrl])
+            }
+        }, 4000)
+    }
     private var tts: TextToSpeech? = null
     private var ttsListo = false
     private var recognizer: SpeechRecognizer? = null
@@ -470,23 +495,27 @@ class MainActivity : AppCompatActivity() {
         webView.addJavascriptInterface(PuenteAndroid(), "PanelAndroid")
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                // si el PC esta apagado la conexion puede tardar mucho en fallar: se corta a los 10 s
+                webView.removeCallbacks(tiempoAgotado)
+                if (url != null && url.startsWith("http")) {
+                    cargando = true
+                    webView.postDelayed(tiempoAgotado, 10000)
+                }
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                cargando = false
+                webView.removeCallbacks(tiempoAgotado)
+            }
+
             override fun onReceivedError(
                 view: WebView?, request: WebResourceRequest?, error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
-                    val html = "<html><body style='background:#0b0b12;color:#fff;font-family:sans-serif;" +
-                            "text-align:center;padding-top:40vh'><h2>PC no disponible</h2>" +
-                            "<p style='color:#8888aa'>Reintentando...</p>" +
-                            "<button onclick='PanelAndroid.cambiarPC()' style='margin-top:30px;padding:12px 22px;" +
-                            "border-radius:12px;border:1px solid #556;background:transparent;color:#8cf;font-size:16px'>" +
-                            "Cambiar direccion del PC</button></body></html>"
-                    view?.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
-                    view?.postDelayed({
-                        if (urls.isNotEmpty()) {
-                            indiceUrl = (indiceUrl + 1) % urls.size
-                            view.loadUrl(urls[indiceUrl])
-                        }
-                    }, 4000)
+                    cargando = false
+                    webView.removeCallbacks(tiempoAgotado)
+                    mostrarSinPC()
                 }
             }
         }

@@ -7,3 +7,6 @@ app_copia_*.py
 PanelPC_Archivos/
 *.apk
 __pycache__/
+*.dmg
+Paquete_Usuario/
+.DS_Store
