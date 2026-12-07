@@ -149,6 +149,8 @@ def esperar_servidor(segundos=30):
 def puerto_ocupado():
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
+        # Un socket en TIME_WAIT no es un puerto ocupado de verdad.
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(("0.0.0.0", PUERTO))
         return False
     except OSError:
@@ -273,26 +275,50 @@ def resolver_puerto():
     return True
 
 
+def reiniciar_permisos():
+    """Borra las entradas antiguas de Panel PC en macOS para que se vuelvan a pedir limpias.
+
+    Hace falta cuando la app se actualiza y macOS conserva el interruptor encendido pero
+    atado a la version anterior: entonces el permiso "esta" pero no funciona.
+    """
+    for servicio in ("Accessibility", "ScreenCapture"):
+        ejecutar(["tccutil", "reset", servicio, "es.panelpc.mac"], 20)
+
+
 def resolver_permisos(bundle):
     acc, pant = permisos_ahora(bundle, pedir=True)
+    intentos = 0
     while not (acc and pant):
         faltan = []
         if not acc:
             faltan.append("  - Accesibilidad (para mover el raton y escribir)")
         if not pant:
             faltan.append("  - Grabacion de pantalla (para ver la pantalla)")
+        botones = ("Mas tarde", "Abrir Ajustes", "Comprobar")
+        if intentos >= 1:
+            botones = ("Mas tarde", "Arreglar", "Comprobar")
         r = dialogo("Para controlar el Mac desde el movil, activa \"Panel PC\" en:\n\n" +
                     "\n".join(faltan) + "\n\n"
                     "Ajustes del Sistema > Privacidad y seguridad. Si Panel PC no sale en la lista, "
                     "pulsa el boton + y eligelo en Aplicaciones.\n\n"
-                    "Cuando lo tengas, pulsa Comprobar.",
-                    ("Mas tarde", "Abrir Ajustes", "Comprobar"), defecto="Abrir Ajustes")
+                    "Cuando lo tengas, pulsa Comprobar."
+                    + ("\n\nSi el interruptor ya estaba encendido y aun asi falla, pulsa Arreglar: "
+                       "borra la entrada antigua para que macOS la vuelva a pedir bien." if intentos >= 1 else ""),
+                    botones, defecto="Arreglar" if intentos >= 1 else "Abrir Ajustes")
+        if r == "Arreglar":
+            reiniciar_permisos()
+            acc, pant = permisos_ahora(bundle, pedir=True)
+            abrir(AJUSTES_ACCESIBILIDAD if not acc else AJUSTES_PANTALLA)
+            intentos += 1
+            continue
         if r == "Abrir Ajustes":
             abrir(AJUSTES_ACCESIBILIDAD if not acc else AJUSTES_PANTALLA)
+            intentos += 1
             continue
         if r != "Comprobar":
             return False
         acc, pant = permisos_ahora(bundle)
+        intentos += 1
     return True
 
 

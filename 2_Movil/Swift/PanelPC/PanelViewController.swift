@@ -15,6 +15,7 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
     private var reintento: DispatchWorkItem?
     private let voz = Voz()
     private var descargas: [WKDownload: URL] = [:]
+    private var enDemo = false
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -68,7 +69,55 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
 
     private func cargar(_ url: String) {
         guard let u = URL(string: url) else { return }
+        enDemo = false
         web.load(URLRequest(url: u))
+    }
+
+    // MARK: modo demo (sin PC): la misma pagina con datos simulados
+    private static var copiaPagina: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("panel_pagina.html")
+    }
+
+    /// Guarda la pagina del panel cada vez que se conecta, para poder abrir la demo sin conexion.
+    private func guardarCopiaPagina(_ url: URL) {
+        guard var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+        c.path = "/"
+        c.query = nil
+        guard let raiz = c.url else { return }
+        var peticion = URLRequest(url: raiz)
+        peticion.timeoutInterval = 10
+        URLSession.shared.dataTask(with: peticion) { datos, _, _ in
+            guard let d = datos, let html = String(data: d, encoding: .utf8), html.contains("==DEMO_INI==") else { return }
+            try? html.write(to: PanelViewController.copiaPagina, atomically: true, encoding: .utf8)
+        }.resume()
+    }
+
+    private func entrarDemo() {
+        reintento?.cancel()
+        tiempoAgotado?.cancel()
+        cargando = false
+        web.stopLoading()
+        var html = (try? String(contentsOf: PanelViewController.copiaPagina, encoding: .utf8)) ?? ""
+        if html.isEmpty, let u = Bundle.main.url(forResource: "demo", withExtension: "html") {
+            html = (try? String(contentsOf: u, encoding: .utf8)) ?? ""
+        }
+        guard !html.isEmpty else {
+            avisar("No hay copia del panel para la demo. Conectate una vez a tu PC y vuelve a intentarlo.")
+            return
+        }
+        html = html.replacingOccurrences(of: "<head>", with: "<head><script>window.__PANEL_DEMO = true;</script>", options: [], range: html.range(of: "<head>"))
+        enDemo = true
+        web.loadHTMLString(html, baseURL: URL(string: "https://demo.panelpc.local/"))
+    }
+
+    private func salirDemo() {
+        enDemo = false
+        if urls.isEmpty {
+            pedirDirecciones(obligatorio: true)
+        } else {
+            indice = 0
+            cargar(urls[0])
+        }
     }
 
     private func js(_ codigo: String) {
@@ -98,6 +147,7 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
         if !obligatorio {
             a.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
         }
+        a.addAction(UIAlertAction(title: "Ver modo demo", style: .default) { _ in self.entrarDemo() })
         a.addAction(UIAlertAction(title: "Guardar", style: .default) { _ in
             let t1 = a.textFields?[0].text ?? ""
             let t2 = (a.textFields?[1].text ?? "").trimmingCharacters(in: .whitespaces)
@@ -135,13 +185,16 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
         <body style='background:#0b0b12;color:#fff;font-family:-apple-system,sans-serif;text-align:center;padding-top:40vh'>
         <h2>PC no disponible</h2><p style='color:#8888aa'>Reintentando...</p>
         <button onclick='PanelAndroid.cambiarPC()' style='margin-top:30px;padding:12px 22px;border-radius:12px;
-        border:1px solid #556;background:transparent;color:#8cf;font-size:16px'>Cambiar direccion del PC</button>
+        border:1px solid #556;background:transparent;color:#8cf;font-size:16px'>Cambiar direccion del PC</button><br>
+        <button onclick='PanelAndroid.entrarDemo()' style='margin-top:16px;padding:12px 22px;border-radius:12px;
+        border:1px solid #6a5;background:transparent;color:#9e8;font-size:16px'>Ver modo demo</button>
+        <p style='color:#666688;font-size:13px;margin-top:10px'>Para ensenar la app sin conexion, con datos simulados</p>
         </body></html>
         """
         web.loadHTMLString(html, baseURL: nil)
         reintento?.cancel()
         let r = DispatchWorkItem { [weak self] in
-            guard let s = self, !s.urls.isEmpty else { return }
+            guard let s = self, !s.enDemo, !s.urls.isEmpty else { return }
             s.indice = (s.indice + 1) % s.urls.count
             s.cargar(s.urls[s.indice])
         }
@@ -168,6 +221,9 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
         cargando = false
         tiempoAgotado?.cancel()
         actualizarBiometria()
+        if !enDemo, let u = webView.url, u.scheme?.hasPrefix("http") == true, u.host != "demo.panelpc.local" {
+            guardarCopiaPagina(u)
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -271,6 +327,8 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
         case "decir": voz.decir(dato as? String ?? "")
         case "callar": voz.callar()
         case "cambiarPC": pedirDirecciones(obligatorio: false)
+        case "entrarDemo": entrarDemo()
+        case "salirDemo": salirDemo()
         case "vibrar": vibrar((dato as? NSNumber)?.intValue ?? 30)
         case "huellaBorrar":
             Biometria.borrar()
@@ -327,6 +385,8 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
         decir: function (t) { m('decir', String(t)); },
         callar: function () { m('callar'); },
         cambiarPC: function () { m('cambiarPC'); },
+        entrarDemo: function () { m('entrarDemo'); },
+        salirDemo: function () { m('salirDemo'); },
         huellaDisponible: function () { return est.hd; },
         huellaTiene: function () { return est.ht; },
         huellaBorrar: function () { est.ht = false; m('huellaBorrar'); },

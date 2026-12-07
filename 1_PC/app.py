@@ -39,10 +39,11 @@ except Exception:
     pass
 
 try:
-    from PIL import ImageGrab, ImageDraw
+    from PIL import ImageGrab, ImageDraw, Image
 except Exception:
     ImageGrab = None
     ImageDraw = None
+    Image = None
 
 # Programas que se pueden abrir desde el movil. Formato: "id": ("Nombre", "que abrir")
 LANZADORES = {
@@ -431,6 +432,10 @@ def extraer_cpu(raiz):
             "cpu_watts": None if cw is None else round(cw, 1)}
 
 def lhm_data():
+    if ES_MAC:
+        t, w = mac.sensores_cpu()
+        return {"cpu_temp": None if t is None else round(t, 1),
+                "cpu_watts": None if w is None else round(w, 1)}
     arbol = lhm_arbol()
     if not arbol:
         return {"cpu_temp": None, "cpu_watts": None}
@@ -531,6 +536,7 @@ COMANDOS = {
     "tareas": "Admin. de tareas",
 }
 if ES_MAC:
+    COMANDOS["ping"] = "Test de velocidad"
     COMANDOS["tareas"] = "Monitor de actividad"
 
 def codificacion_consola():
@@ -555,6 +561,9 @@ def hacer_comando_mac(clave):
                     lineas.append("%s: %s" % (nombre, d.address))
         return "\n".join(lineas) or "No encontrada"
     if clave == "ping":
+        res = mac.velocidad_internet()
+        if res:
+            return res
         return "\n".join(correr(["ping", "-c", "3", "8.8.8.8"], 20).splitlines()[-4:])
     if clave == "dns":
         correr(["dscacheutil", "-flushcache"])
@@ -781,7 +790,8 @@ PAGE = """
   .aviso { background:#14141f; border:1px solid #ffd740; border-radius:10px; padding:10px; font-size:13px; color:#ffd740; margin-bottom:10px; }
   .btn.peq { font-size:13px; padding:14px 2px; letter-spacing:0; }
   .btn.on { border-color:#ff5252; color:#ff8a8a; }
-  #pad { height:240px; background:#14141f center/contain no-repeat; border:1px solid #00ffaa; border-radius:12px; touch-action:none; user-select:none; -webkit-user-select:none; display:flex; align-items:center; justify-content:center; color:#555577; font-size:13px; text-align:center; padding:10px; box-sizing:border-box; }
+  #pad { position:relative; overflow:hidden; height:240px; background:#14141f center/contain no-repeat; border:1px solid #00ffaa; border-radius:12px; touch-action:none; user-select:none; -webkit-user-select:none; display:flex; align-items:center; justify-content:center; color:#555577; font-size:13px; text-align:center; padding:10px; box-sizing:border-box; }
+  #vim, #vim2 { display:none; position:absolute; left:0; top:0; width:100%; height:100%; object-fit:contain; pointer-events:none; border-radius:11px; }
   .entrada { width:100%; box-sizing:border-box; background:#14141f; color:#fff; border:1px solid #23233a; border-radius:10px; padding:12px; font-size:16px; margin-bottom:8px; outline:none; }
   #salida { display:none; background:#0b0b12; border:1px solid #23233a; border-radius:8px; padding:10px; margin-top:8px; font-size:12px; white-space:pre-wrap; max-height:200px; overflow:auto; color:#cfd8dc; }
   #alerta { display:none; position:fixed; top:10px; left:12px; right:12px; background:#5a1a00; border:2px solid #ff9100; border-radius:12px; padding:12px; z-index:12; text-align:center; font-weight:bold; font-size:14px; }
@@ -817,6 +827,8 @@ PAGE = """
   #menu .mcab { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
   #menu .mtit { font-size:22px; font-weight:700; }
   #menu .msec { font-size:12px; letter-spacing:0.5px; color:var(--mu); margin:18px 4px 8px 4px; text-transform:uppercase; }
+  #demo_banda { position:fixed; left:12px; bottom:14px; z-index:60; background:#ffd740; color:#1a1a1a; font-size:11px; font-weight:800; letter-spacing:0.6px; padding:7px 12px; border-radius:20px; box-shadow:0 4px 14px rgba(0,0,0,0.45); }
+  #menu .mcopy { text-align:center; font-size:11px; line-height:1.5; color:var(--mu); margin:26px 0 4px 0; opacity:0.8; }
   #menu .mcaja { background:var(--card); border:var(--bord); border-radius:16px; padding:4px 14px; }
   #menu .mrow { display:flex; justify-content:space-between; gap:10px; padding:9px 0; border-bottom:1px solid var(--sp); font-size:13px; }
   #menu .mrow:last-child { border-bottom:none; }
@@ -989,6 +1001,12 @@ PAGE = """
         <div class="tile" id="t_vram"><div class="label">VRAM</div><div class="value" id="vram" style="color:#40c4ff">..</div><div class="small" id="vramdet"></div></div>
         <div class="tile"><div class="label" id="disk_lbl">Disco C:</div><div class="value" id="disk" style="color:#eeeeee">..</div></div>
         <div class="tile"><div class="label">Red</div><div class="sub" style="color:#40c4ff">&#9660; <span id="down">..</span></div><div class="sub" style="color:#b388ff">&#9650; <span id="up">..</span></div></div>
+        <div class="tile tap" id="t_bat" style="display:none;grid-column:1/-1" onclick="verDetalle('bat')">
+          <div class="label">Bateria <span class="mas">Detalle &#8250;</span></div>
+          <div class="value" id="bat" style="color:#69f0ae">..</div>
+          <div class="sub" id="bat_sub">..</div>
+          <canvas id="c_bat" class="mini"></canvas>
+        </div>
       </div>
       <div class="tile" style="margin-bottom:10px">
         <div class="label">Tu PC</div>
@@ -1032,6 +1050,23 @@ PAGE = """
       <div class="grupo" id="cpu_nucleos"></div>
       <div class="aviso" id="cpu_aviso" style="display:none">Para ver temperaturas por nucleo, relojes reales, voltajes y potencia abre LibreHardwareMonitor como administrador con Options &gt; Remote Web Server &gt; Run.</div>
       <div id="cpu_datos"></div>
+    </div>
+
+    <div id="d_bat" style="display:none">
+      <div class="cab">
+        <button class="ed" onclick="volver()">&#8249; Volver</button>
+        <div class="titulo">Bateria</div>
+      </div>
+      <div class="grid">
+        <div class="tile"><div class="label">Carga</div><div class="value" id="dbat_pct" style="color:#69f0ae">..</div></div>
+        <div class="tile"><div class="label">Estado</div><div class="value" id="dbat_est" style="color:#ffd740;font-size:20px">..</div></div>
+        <div class="tile"><div class="label">Tiempo restante</div><div class="value" id="dbat_t" style="color:#40c4ff;font-size:20px">..</div></div>
+        <div class="tile"><div class="label">Vatios</div><div class="value" id="dbat_w" style="color:#ff5252">..</div></div>
+      </div>
+      <div class="chart"><div class="top"><span class="label">Carga (%)</span></div><canvas id="db_pct"></canvas></div>
+      <div class="chart" id="db_w_caja"><div class="top"><span class="label">Vatios</span></div><canvas id="db_w"></canvas></div>
+      <div class="aviso" id="bat_msg" style="display:none"></div>
+      <div id="bat_datos"></div>
     </div>
 
     <div id="d_gpu" style="display:none">
@@ -1180,7 +1215,7 @@ PAGE = """
       <div class="titulo">Pantalla y raton</div>
       <button class="ed" id="b_pant" onclick="togglePantalla()">Ver pantalla</button>
     </div>
-    <div id="pad">Desliza para mover el raton. Toca para clic. Dos dedos: scroll (y toque con dos dedos = clic derecho).</div>
+    <div id="pad"><img id="vim" alt=""><img id="vim2" alt=""><span id="pad_txt">Desliza para mover el raton. Toca para clic. Dos dedos: scroll (y toque con dos dedos = clic derecho).</span></div>
     <div class="botones" style="margin-top:8px">
       <button class="btn peq" onclick="raton('izq')">Clic</button>
       <button class="btn peq" onclick="raton('doble')">Doble</button>
@@ -1322,13 +1357,348 @@ PAGE = """
     <button class="mbtn" onclick="bloquearAhora()">Bloquear ahora</button>
     <div class="msec" id="msec_con" style="display:none">Conexion</div>
     <button class="mbtn" id="mbtn_pc" style="display:none;margin-top:0" onclick="menuCerrar(); PanelAndroid.cambiarPC()">Cambiar PC conectado</button>
+    <div class="msec">Modo demo</div>
+    <button class="mbtn" id="mbtn_demo" style="margin-top:0" onclick="alternarDemo()">Probar el modo demo</button>
+    <div class="msub">Ensena la app con datos inventados, sin tocar ningun PC. Tambien funciona sin conexion desde la app del movil.</div>
     <button class="mbtn" id="mbtn_temas" style="margin-top:18px;display:flex;justify-content:space-between" onclick="toggleTemas()"><span id="temas_nombre">Temas</span><span id="temas_flecha">&#9662;</span></button>
     <div id="menu_temas" style="display:none;margin-top:8px"></div>
+    <div class="mcopy">&copy; 2026 Tadas Gaska &middot; Panel PC<br>Licencia PolyForm Noncommercial 1.0.0</div>
   </div>
   <div id="toast"></div>
 
 <script>
-const H = { cpu: [], gpu: [], temp: [], watts: [], ctemp: [], cwatts: [], vram: [] };
+// ==DEMO_INI==
+// Modo demo: el panel funciona sin PC. Todas las llamadas a /api/ las contesta este
+// simulador con datos inventados que se mueven como los reales. No se toca ningun ordenador.
+(function () {
+  let demo = false;
+  try { demo = /[?&]demo=1/.test(location.search) || window.__PANEL_DEMO === true; } catch (e) {}
+  window.PANEL_DEMO = demo;
+  if (!demo) return;
+
+  const NL = String.fromCharCode(10);
+  const T0 = Date.now();
+  const S = {
+    vol: 45, mute: false, bat: 78, cur: [0.5, 0.5], prog: null,
+    clip: 'Texto copiado en el PC (demo)',
+    procesos: [
+      ['chrome.exe', 14, 3.2, 1850], ['Spotify.exe', 6, 0.8, 420], ['Discord.exe', 5, 0.6, 390],
+      ['steam.exe', 3, 0.4, 310], ['Code.exe', 9, 1.5, 760], ['explorer.exe', 1, 0.3, 140, true],
+      ['svchost.exe', 52, 0.9, 610, true], ['dwm.exe', 1, 1.1, 95, true], ['OneDrive.exe', 1, 0.1, 85],
+      ['Teams.exe', 4, 0.7, 520], ['obs64.exe', 1, 2.1, 330], ['vlc.exe', 1, 0.5, 70],
+      ['WhatsApp.exe', 2, 0.2, 260], ['Tailscale.exe', 2, 0.1, 40], ['PanelPC.exe', 1, 0.4, 60],
+      ['RuntimeBroker.exe', 6, 0.1, 75, true], ['SearchHost.exe', 1, 0.2, 120, true],
+      ['NVIDIA Overlay.exe', 2, 0.3, 110], ['Epic Games Launcher.exe', 2, 0.6, 280],
+      ['Notepad.exe', 1, 0.0, 25], ['Photoshop.exe', 1, 1.8, 1240], ['Zoom.exe', 3, 0.9, 340]
+    ].map(function (p) { return { nombre: p[0], n: p[1], cpu: p[2], ram: p[3], protegido: !!p[4] }; }),
+    lanz: [['chrome', 'Chrome'], ['steam', 'Steam'], ['spotify', 'Spotify'], ['discord', 'Discord'],
+      ['explorer', 'Explorador'], ['calc', 'Calculadora'], ['obs', 'OBS Studio'], ['vscode', 'Visual Studio Code']]
+      .map(function (l) { return { id: l[0], nombre: l[1] }; }),
+    instalados: [['epic', 'Epic Games'], ['photoshop', 'Photoshop'], ['vlc', 'VLC'], ['word', 'Word'],
+      ['excel', 'Excel'], ['zoom', 'Zoom'], ['whatsapp', 'WhatsApp'], ['notepad', 'Bloc de notas']]
+      .map(function (l) { return { id: l[0], nombre: l[1] }; }),
+    macros: [
+      { id: 'm1', nombre: 'Modo juego', pasos: [{ tipo: 'cerrar', nombre: 'chrome.exe' }, { tipo: 'abrir', id: 'steam' }, { tipo: 'volumen', nivel: 70 }] },
+      { id: 'm2', nombre: 'Musica', pasos: [{ tipo: 'abrir', id: 'spotify' }, { tipo: 'esperar', seg: 3 }, { tipo: 'tecla', accion: 'play' }] }
+    ],
+    archivos: [['Fotos_vacaciones.zip', 48234111, 2], ['Factura_luz.pdf', 182334, 26], ['Presentacion.pptx', 5233190, 50],
+      ['Cancion_nueva.mp3', 7311200, 75]].map(function (a) {
+      return { nombre: a[0], size: a[1], mtime: Math.floor(T0 / 1000) - a[2] * 3600 };
+    })
+  };
+
+  function seg() { return (Date.now() - T0) / 1000; }
+  function ola(per, fase) { return Math.sin((seg() + fase) * 2 * Math.PI / per); }
+  function ruido(a) { return (Math.random() - 0.5) * a; }
+  function lim(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function r1(v) { return Math.round(v * 10) / 10; }
+  function bateria() {
+    const p = Math.max(5, Math.round(S.bat - seg() / 150));
+    return { pct: p, estado: 'Con bateria', enchufado: false, cargando: false, mins: Math.round(p * 3.1), w: r1(lim(24 + ola(23, 4) * 6 + ruido(3), 12, 45)) };
+  }
+  function metricas() {
+    const cpu = Math.round(lim(22 + ola(37, 0) * 12 + ola(9, 2) * 6 + ruido(8) + (Math.random() < 0.07 ? 30 : 0), 3, 99));
+    const gpu = Math.round(lim(48 + ola(53, 5) * 25 + ruido(10), 2, 99));
+    return {
+      cpu: cpu, ram: Math.round(lim(46 + ola(120, 1) * 6 + ruido(2), 10, 95)), ram_used: r1(14.6 + ola(120, 1) * 1.8), ram_total: 31.9,
+      disk: 61, gpu: gpu, gpu_temp: Math.round(52 + gpu * 0.22 + ruido(2)), gpu_watts: r1(35 + gpu * 0.9 + ruido(6)),
+      vram_used: r1(3.1 + gpu * 0.03), vram_total: 8.0, fan: Math.round(30 + gpu * 0.35), gpu_ok: true,
+      cpu_temp: Math.round(48 + cpu * 0.35 + ruido(2)), cpu_watts: r1(9 + cpu * 0.45 + ruido(2)),
+      net_down: Math.round(lim(1.8e6 + ola(17, 3) * 1.5e6 + ruido(6e5), 2e4, 9e6)), net_up: Math.round(lim(1.2e5 + ruido(8e4), 5e3, 9e5)),
+      bateria: bateria()
+    };
+  }
+  function serie(base, amp, n) {
+    const a = [];
+    for (let i = 0; i < n; i++) a.push(Math.round(lim(base + Math.sin(i / 4) * amp + ruido(amp), 1, 99)));
+    return a;
+  }
+  function hora(minAtras) {
+    const d = new Date(Date.now() - minAtras * 60000);
+    return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  }
+  function fecha(minAtras) {
+    const d = new Date(Date.now() - minAtras * 60000);
+    return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2) + ' ' + hora(minAtras) + ':' + ('0' + d.getSeconds()).slice(-2);
+  }
+  function quitarTildes(t) { return t.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase(); }
+
+  function escritorio() {
+    return new Promise(function (ok) {
+      const w = 1280, h = 720, c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const x = c.getContext('2d');
+      const g = x.createLinearGradient(0, 0, w, h);
+      g.addColorStop(0, '#1d2b64'); g.addColorStop(1, '#7a2d6b');
+      x.fillStyle = g; x.fillRect(0, 0, w, h);
+      const iconos = ['Papelera', 'Steam', 'Chrome', 'Spotify', 'Discord', 'Archivos'];
+      iconos.forEach(function (n, i) {
+        x.fillStyle = 'rgba(255,255,255,0.18)'; x.fillRect(28, 26 + i * 92, 52, 52);
+        x.fillStyle = '#fff'; x.font = '14px sans-serif'; x.textAlign = 'center'; x.fillText(n, 54, 98 + i * 92);
+      });
+      x.fillStyle = 'rgba(20,20,28,0.92)'; x.fillRect(300, 120, 680, 400);
+      x.fillStyle = '#2b2b3a'; x.fillRect(300, 120, 680, 36);
+      x.fillStyle = '#fff'; x.font = 'bold 16px sans-serif'; x.textAlign = 'left'; x.fillText('Panel PC  -  modo demo', 316, 144);
+      x.font = '22px sans-serif'; x.fillStyle = '#69f0ae'; x.fillText('Esta es una pantalla simulada.', 330, 220);
+      x.fillStyle = '#ddd'; x.font = '18px sans-serif';
+      x.fillText('Con un PC conectado verias aqui su pantalla real', 330, 262);
+      x.fillText('y podrias moverte con el raton y el teclado.', 330, 290);
+      x.fillStyle = '#ffd740'; x.fillText('Mueve el dedo por el recuadro: el raton se mueve.', 330, 350);
+      x.fillStyle = 'rgba(10,10,16,0.95)'; x.fillRect(0, h - 48, w, 48);
+      x.fillStyle = '#fff'; x.font = '16px sans-serif'; x.textAlign = 'right'; x.fillText(hora(0), w - 18, h - 18);
+      const cx = S.cur[0] * w, cy = S.cur[1] * h;
+      x.fillStyle = '#fff'; x.strokeStyle = '#000'; x.lineWidth = 1.5;
+      x.beginPath(); x.moveTo(cx, cy); x.lineTo(cx, cy + 24); x.lineTo(cx + 7, cy + 18); x.lineTo(cx + 17, cy + 18); x.closePath();
+      x.fill(); x.stroke();
+      c.toBlob(function (b) { ok(b); }, 'image/jpeg', 0.8);
+    });
+  }
+
+  function voz(texto) {
+    const t = quitarTildes(texto || '');
+    const m = metricas();
+    const num = (t.match(/[0-9]+/) || [])[0];
+    if (t.indexOf('volumen') >= 0 && num) return { tipo: 'volumen', nivel: lim(parseInt(num, 10), 0, 100), texto: 'Volumen al ' + num + ' por ciento.' };
+    if (/sube/.test(t) && /volumen|musica|sonido/.test(t)) return { tipo: 'tecla', accion: 'vol_up', veces: 5, texto: 'Subiendo el volumen.' };
+    if (/baja/.test(t) && /volumen|musica|sonido/.test(t)) return { tipo: 'tecla', accion: 'vol_down', veces: 5, texto: 'Bajando el volumen.' };
+    if (/bateria|autonomia/.test(t)) { const b = m.bateria; return { tipo: 'hablar', texto: 'La batería está al ' + b.pct + ' por ciento. Quedan unas ' + Math.floor(b.mins / 60) + ' horas y ' + (b.mins % 60) + ' minutos.' }; }
+    if (/temperatura|grados|calor/.test(t)) return { tipo: 'hablar', texto: 'Ahora mismo la CPU a ' + m.cpu_temp + ' grados y la GPU a ' + m.gpu_temp + ' grados.' };
+    if (/apaga/.test(t)) return { tipo: 'energia', accion: 'apagar', nombre: 'Apagar', texto: 'Vale, te pido confirmación para apagar.' };
+    if (/reinicia/.test(t)) return { tipo: 'energia', accion: 'reiniciar', nombre: 'Reiniciar', texto: 'Vale, te pido confirmación para reiniciar.' };
+    if (/pausa|play|reproduce/.test(t)) return { tipo: 'tecla', accion: 'play', veces: 1, texto: 'Play o pausa.' };
+    if (/siguiente/.test(t)) return { tipo: 'tecla', accion: 'next', veces: 1, texto: 'Siguiente.' };
+    if (/pantalla/.test(t)) return { tipo: 'pantalla', texto: 'Te enseño la pantalla.' };
+    if (/proceso|programas abiertos/.test(t)) return { tipo: 'nav', destino: 'proc', texto: 'Estos son los programas abiertos.' };
+    if (/abre|abrir|lanza/.test(t)) {
+      const l = S.lanz.find(function (x) { return t.indexOf(quitarTildes(x.nombre)) >= 0 || t.indexOf(x.id) >= 0; });
+      if (l) return { tipo: 'abrir', id: l.id, texto: 'Abriendo ' + l.nombre + '.' };
+    }
+    if (/cpu|procesador/.test(t)) return { tipo: 'hablar', texto: 'La CPU está al ' + m.cpu + ' por ciento y a ' + m.cpu_temp + ' grados.' };
+    if (/memoria|ram/.test(t)) return { tipo: 'hablar', texto: 'La memoria RAM está al ' + m.ram + ' por ciento.' };
+    return { tipo: 'hablar', texto: 'Esto es el modo demo. Con tu PC conectado haría: ' + texto + '.' };
+  }
+
+  function json(obj, status) {
+    return new Promise(function (ok) {
+      setTimeout(function () {
+        ok(new Response(JSON.stringify(obj), { status: status || 200, headers: { 'Content-Type': 'application/json' } }));
+      }, 60 + Math.random() * 140);
+    });
+  }
+  function cuerpo(o) { try { return JSON.parse((o && o.body) || '{}'); } catch (e) { return {}; } }
+
+  const RUTAS = {
+    '/api/metrics': function () { return metricas(); },
+    '/api/procesos': function () {
+      return S.procesos.map(function (p) { return Object.assign({}, p, { cpu: r1(lim(p.cpu + ruido(p.cpu + 0.4), 0, 60)) }); });
+    },
+    '/api/matar': function (b) {
+      const p = S.procesos.find(function (x) { return x.nombre === b.nombre; });
+      if (p && p.protegido) return [{ ok: false, msg: 'Proceso protegido' }, 400];
+      S.procesos = S.procesos.filter(function (x) { return x.nombre !== b.nombre; });
+      return { ok: true, msg: 'Cerrado: ' + b.nombre + ' (demo)' };
+    },
+    '/api/tecla': function () { return { ok: true, msg: 'OK' }; },
+    '/api/energia': function (b) {
+      if (b.accion === 'cancelar') { S.prog = null; return { ok: true, msg: 'Cancelado' }; }
+      const msg = { apagar: 'Demo: el PC se apagaría en 20 segundos', reiniciar: 'Demo: el PC se reiniciaría en 20 segundos', suspender: 'Demo: el PC se suspendería', bloquear: 'Demo: el PC se bloquearía' }[b.accion] || 'Demo: hecho';
+      return { ok: true, msg: msg, cuenta: b.accion === 'apagar' || b.accion === 'reiniciar' };
+    },
+    '/api/cpu_detalle': function () {
+      const nuc = []; for (let i = 0; i < 16; i++) nuc.push(Math.round(lim(15 + ruido(40), 0, 100)));
+      return {
+        ok: true, nombre: 'AMD Ryzen 7 5800H (demo)', freq: Math.round(3200 + ruido(600)), lhm: true, aviso: '', por_nucleo: nuc,
+        datos: [['Procesador', 'AMD Ryzen 7 5800H'], ['Nucleos fisicos', '8'], ['Hilos logicos', '16'], ['Frecuencia maxima (sistema)', '4400 MHz'],
+          ['Procesos', '214'], ['Hilos en ejecucion', '3120'], ['Tiempo encendido', '0 dias, 3 h, 12 min']], grupos: []
+      };
+    },
+    '/api/gpu_detalle': function () {
+      const m = metricas();
+      return {
+        ok: true, nombre: 'NVIDIA GeForce RTX 3070 Laptop GPU (demo)',
+        grupos: [{ titulo: 'General', filas: [['Uso', m.gpu + ' %'], ['Temperatura', m.gpu_temp + ' C'], ['Consumo', m.gpu_watts + ' W'], ['Ventilador', m.fan + ' %'], ['Memoria de video', m.vram_used + ' / 8 GB'], ['Driver', '566.36']] }],
+        procesos: [{ nombre: 'chrome.exe', pid: '10432', memoria: '412 MiB' }, { nombre: 'obs64.exe', pid: '8812', memoria: '268 MiB' }, { nombre: 'Discord.exe', pid: '7720', memoria: '96 MiB' }],
+        lhm_grupos: []
+      };
+    },
+    '/api/bat_detalle': function () {
+      const b = bateria();
+      return {
+        ok: true, bat: b, grupos: [
+          { titulo: 'Ahora', filas: [['Carga', b.pct + ' %'], ['Estado', b.estado], ['Tiempo restante', Math.floor(b.mins / 60) + ' h ' + (b.mins % 60) + ' min'], ['Consumo', String(b.w).replace('.', ',') + ' W'], ['Voltaje', '15,32 V'], ['Temperatura', '31,4 °C']] },
+          { titulo: 'Estado de la bateria', filas: [['Salud', '91 %', '  buen estado'], ['Capacidad', '4370 de 4800 mAh'], ['Ciclos de carga', '212', '  de 1000 previstos']] }
+        ]
+      };
+    },
+    '/api/voz': function (b) { return voz(b.texto); },
+    '/api/resumen': function () {
+      return {
+        equipo: 'Windows 11 Home (demo)', cpu_nombre: 'AMD Ryzen 7 5800H', nucleos: 8, hilos: 16, gpu_nombre: 'NVIDIA GeForce RTX 3070 Laptop GPU',
+        ram_total: 32, disco_libre: 362, disco_total: 931, disco_nombre: 'Disco C:', arranque: 11520 + Math.round(seg()), ip: '192.168.1.50',
+        top: [{ nombre: 'chrome.exe', ram: 1850 }, { nombre: 'Photoshop.exe', ram: 1240 }, { nombre: 'Code.exe', ram: 760 }]
+      };
+    },
+    '/api/historial': function () {
+      const n = 60, gpu = serie(50, 22, n);
+      return { ok: true, n: n, cubre: 60, cpu: serie(25, 12, n), gpu: gpu, gpu_temp: gpu.map(function (v) { return Math.round(52 + v * 0.22); }), ram: serie(46, 4, n), max_gpu_temp: 74, max_gpu_temp_h: hora(23), max_cpu: 88, max_gpu: 97 };
+    },
+    '/api/volumen': function (b, metodo) {
+      if (metodo === 'POST') {
+        if (b.nivel !== undefined) S.vol = lim(parseInt(b.nivel, 10) || 0, 0, 100);
+        if (b.mute !== undefined) S.mute = b.mute === 'toggle' ? !S.mute : !!b.mute;
+      }
+      return { ok: true, real: true, nivel: S.vol, mute: S.mute };
+    },
+    '/api/programar': function (b) {
+      S.prog = { accion: b.accion, t: Date.now() + (parseInt(b.minutos, 10) || 30) * 60000 };
+      return { ok: true, msg: 'Demo: programado ' + b.accion + ' en ' + b.minutos + ' min' };
+    },
+    '/api/programado': function () {
+      if (!S.prog) return { activo: false };
+      return { activo: true, accion: S.prog.accion, restante: Math.max(0, Math.round((S.prog.t - Date.now()) / 1000)) };
+    },
+    '/api/portapapeles': function (b, metodo) {
+      if (metodo === 'POST') { S.clip = b.texto || ''; return { ok: true, msg: 'Copiado en el portapapeles del PC (demo)' }; }
+      return { ok: true, texto: S.clip };
+    },
+    '/api/macros': function () {
+      return S.macros.map(function (m) { return Object.assign({}, m, { cerrar: m.pasos.some(function (p) { return p.tipo === 'cerrar'; }) }); });
+    },
+    '/api/macro_guardar': function (b) {
+      let m = S.macros.find(function (x) { return x.id === b.id; });
+      if (!m) { m = { id: 'm' + Date.now() }; S.macros.push(m); }
+      m.nombre = b.nombre; m.pasos = b.pasos || [];
+      return { ok: true, msg: 'Guardado: ' + b.nombre, id: m.id };
+    },
+    '/api/macro_borrar': function (b) {
+      S.macros = S.macros.filter(function (x) { return x.id !== b.id; });
+      return { ok: true, msg: 'Borrado' };
+    },
+    '/api/macro_ejecutar': function (b) {
+      const m = S.macros.find(function (x) { return x.id === b.id; });
+      return { ok: true, msg: 'Ejecutando ' + (m ? m.nombre : '?') + ' (demo)' };
+    },
+    '/api/archivos': function () { return { ok: true, archivos: S.archivos, carpeta: 'C:/Users/Demo/PanelPC_Archivos' }; },
+    '/api/borrar_archivo': function (b) {
+      S.archivos = S.archivos.filter(function (a) { return a.nombre !== b.nombre; });
+      return { ok: true, msg: 'Borrado: ' + b.nombre };
+    },
+    '/api/abrir_carpeta': function () { return { ok: true, msg: 'Demo: se abriría la carpeta en el PC' }; },
+    '/api/info': function () {
+      return { version: '1.9 (modo demo)', equipo: 'Windows 11 Home (demo)', pc: 'PC-DEMO', ip: '192.168.1.50', tailscale: '100.64.0.7', python: '3.12', activo: Math.round(seg()) + 600, pin: true, macros: S.macros.length, carpeta: 'C:/Users/Demo/PanelPC_Archivos' };
+    },
+    '/api/sesion': function () { return { ok: true, token: 'demo' }; },
+    '/api/salir': function () { return { ok: true }; },
+    '/api/raton': function (b) {
+      if (b.accion === 'mover') { S.cur[0] = lim(S.cur[0] + (b.dx || 0) / 1280, 0, 0.98); S.cur[1] = lim(S.cur[1] + (b.dy || 0) / 720, 0, 0.95); }
+      return { ok: true, msg: 'OK' };
+    },
+    '/api/teclado': function () { return { ok: true, msg: 'OK' }; },
+    '/api/comandos': function () {
+      return [['ip', 'Ver IP'], ['ping', 'Test de velocidad'], ['dns', 'Vaciar DNS'], ['discos', 'Espacio en discos'], ['uptime', 'Tiempo encendido'], ['tareas', 'Admin. de tareas']]
+        .map(function (c) { return { id: c[0], nombre: c[1] }; });
+    },
+    '/api/comando': function (b) {
+      const r = {
+        ip: 'Ethernet: 192.168.1.50' + NL + 'Tailscale: 100.64.0.7',
+        ping: 'Bajada: ' + (280 + Math.round(ruido(60))) + ',4 Mbps' + NL + 'Subida: ' + (48 + Math.round(ruido(10))) + ',2 Mbps' + NL + 'Latencia: 14 ms' + NL + 'Respuesta de la red: alta (1450 RPM)',
+        dns: 'Cache DNS vaciada (demo)', discos: 'C:  61%  (362 GB libres de 931 GB)' + NL + 'D:  40%  (1200 GB libres de 2000 GB)',
+        uptime: '0 dias, 3 horas, ' + (12 + Math.floor(seg() / 60)) + ' minutos', tareas: 'Demo: se abriría el administrador de tareas'
+      }[b.id] || 'Hecho (demo)';
+      return { ok: true, msg: r };
+    },
+    '/api/registro': function () {
+      return { ok: true, items: [[2, 'ENTRADA', 'sesion iniciada (30 min)'], [9, 'PANTALLA', 'viendo la pantalla del PC'], [15, 'COMANDO', 'ping'], [40, 'ARCHIVO_SUBIDO', '1 archivo(s)'], [95, 'PIN_FALLIDO', 'intento 1 de 5'], [180, 'PANEL_INICIADO', 'version 1.9']]
+        .map(function (x) { return { fecha: fecha(x[0]), ip: x[1] === 'PANEL_INICIADO' ? '-' : '100.64.0.9', evento: x[1], detalle: x[2] }; }) };
+    },
+    '/api/pin_estado': function () { return { configurado: true, pide_codigo: true }; },
+    '/api/emparejar': function () { return { ok: true, codigo: '123456' }; },
+    '/api/pin_crear': function () { return { ok: true, msg: 'Codigo guardado (demo)' }; },
+    '/api/pin_cambiar': function () { return { ok: true, msg: 'Codigo cambiado (demo)' }; },
+    '/api/lanzadores': function () { return S.lanz; },
+    '/api/instalados': function () { return S.instalados; },
+    '/api/anadir': function (b) {
+      const p = S.instalados.find(function (x) { return x.id === b.id; });
+      if (p && !S.lanz.find(function (x) { return x.id === p.id; })) S.lanz.push(p);
+      return { ok: true, msg: 'Anadido: ' + (p ? p.nombre : '?') };
+    },
+    '/api/quitar': function (b) {
+      S.lanz = S.lanz.filter(function (x) { return x.id !== b.id; });
+      return { ok: true, msg: 'Quitado' };
+    },
+    '/api/restaurar': function () { return { ok: true, msg: 'Accesos originales restaurados (demo)' }; },
+    '/api/abrir': function (b) {
+      const l = S.lanz.find(function (x) { return x.id === b.id; });
+      return { ok: true, msg: 'Abriendo ' + (l ? l.nombre : b.id) + ' (demo)' };
+    }
+  };
+
+  window.fetch = function (u, o) {
+    const url = (typeof u === 'string') ? u : ((u && u.url) || '');
+    const ruta = url.split('?')[0];
+    if (ruta.indexOf('/api/') !== 0) return Promise.reject(new Error('demo sin red'));
+    const metodo = ((o && o.method) || 'GET').toUpperCase();
+    if (ruta === '/api/captura') {
+      return escritorio().then(function (b) { return new Response(b, { status: 200, headers: { 'Content-Type': 'image/jpeg' } }); });
+    }
+    const f = RUTAS[ruta];
+    if (!f) return json({ ok: true, msg: 'Hecho (demo)' });
+    const res = f(cuerpo(o), metodo);
+    if (Array.isArray(res) && res.length === 2 && typeof res[1] === 'number') return json(res[0], res[1]);
+    if (ruta === '/api/comando' && cuerpo(o).id === 'ping') {
+      return new Promise(function (ok) { setTimeout(function () { json(res).then(ok); }, 2600); });
+    }
+    return json(res);
+  };
+
+  // Subida de archivos (usa XMLHttpRequest): se simula el progreso.
+  const XO = window.XMLHttpRequest;
+  window.XMLHttpRequest = function () {
+    const real = new XO();
+    const falso = { upload: {}, status: 200, responseText: '', _url: '' };
+    falso.open = function (m, u) { falso._url = u; if (u.indexOf('/api/') !== 0) real.open(m, u); };
+    falso.setRequestHeader = function () {};
+    falso.send = function (fd) {
+      let nombres = [];
+      try { fd.getAll('archivo').forEach(function (f) { nombres.push(f.name); }); } catch (e) {}
+      let p = 0;
+      const t = setInterval(function () {
+        p += 20;
+        if (falso.upload.onprogress) falso.upload.onprogress({ lengthComputable: true, loaded: p, total: 100 });
+        if (p >= 100) {
+          clearInterval(t);
+          nombres.forEach(function (n) { S.archivos.unshift({ nombre: n, size: 1048576, mtime: Math.floor(Date.now() / 1000) }); });
+          falso.responseText = JSON.stringify({ ok: true, msg: 'Subidos: ' + nombres.length + ' (demo)' });
+          if (falso.onload) falso.onload();
+        }
+      }, 180);
+    };
+    return falso;
+  };
+})();
+// ==DEMO_FIN==
+
+const H = { cpu: [], gpu: [], temp: [], watts: [], ctemp: [], cwatts: [], vram: [], bat: [], batw: [] };
 let vista = 'home';
 let vramTotal = 10;
 let detOcupado = false;
@@ -1396,7 +1766,11 @@ function mostrar(t) {
   if (t === 'proc') cargarProcesos();
   if (t === 'ctrl') { cargarLanzadores(); cargarComandos(); cargarVolumen(true); pintarUmbrales(); cargarMacros(); }
   if (t === 'rend') { cargarDetalle(); cargarResumen(); cargarHistorial(); }
-  if (t === 'rem' && pantallaOn) { clearTimeout(pantallaT); pedirCaptura(); }
+  if (t === 'rem') {
+    if (pantallaOn) iniciarFotos();
+  } else if (pantallaOn) {
+    pausarVista();
+  }
 }
 
 function ordenar(o) {
@@ -2700,19 +3074,29 @@ async function asegurarToken() {
   return false;
 }
 
-async function apiAuth(url, cuerpo) {
+async function apiAuth(url, cuerpo, esperaMs) {
   if (!(await asegurarToken())) return null;
+  const ctl = new AbortController();
+  const corte = setTimeout(function () { try { ctl.abort(); } catch (e) {} }, esperaMs || 8000);
   try {
     const r = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Token': token },
-      body: JSON.stringify(cuerpo)
+      body: JSON.stringify(cuerpo),
+      signal: ctl.signal
     });
     if (r.status === 401) { token = ''; aviso('Sesion caducada, repite la accion'); return null; }
+    if (r.status === 403) {
+      const d = await r.json().catch(function () { return null; });
+      if (d && d.msg) aviso(d.msg);
+      return d;
+    }
     return await r.json();
   } catch (e) {
-    aviso('Error de conexion');
+    if (!(e && e.name === 'AbortError')) aviso('Error de conexion');
     return null;
+  } finally {
+    clearTimeout(corte);
   }
 }
 
@@ -2808,16 +3192,25 @@ setInterval(async () => {
   acum.x -= dx; acum.y -= dy; scrollAcum -= sc * 14;
   enviando = true;
   try {
-    if (dx || dy) await apiAuth('/api/raton', { accion: 'mover', dx: dx, dy: dy });
-    if (sc) await apiAuth('/api/raton', { accion: 'scroll', pasos: sc });
+    if (dx || dy) await apiAuth('/api/raton', { accion: 'mover', dx: dx, dy: dy }, 3000);
+    if (sc) await apiAuth('/api/raton', { accion: 'scroll', pasos: sc }, 3000);
   } finally {
     enviando = false;
   }
 }, 30);
 
 let pantallaOn = false;
-let pantallaT = null;
-let urlPrev = '';
+let capAncho = 760;
+let capCalidad = 52;
+let capFps = 10;
+let capFallos = 0;
+let capMs = 0;
+let ultimoInicio = 0;
+let enCurso = [false, false];
+let bombaT = null;
+let demoUrl = ['', ''];
+
+const capas = [document.getElementById('vim'), document.getElementById('vim2')];
 
 function botonPantalla() {
   const b = document.getElementById('b_pant');
@@ -2825,46 +3218,158 @@ function botonPantalla() {
   b.textContent = pantallaOn ? 'Ocultar pantalla' : 'Ver pantalla';
 }
 
-async function pedirCaptura() {
-  if (!pantallaOn || tab !== 'rem') return;
-  try {
-    const r = await fetch('/api/captura', { headers: { 'X-Token': token } });
-    if (r.status === 401) {
-      token = ''; pantallaOn = false; botonPantalla(); pad.style.backgroundImage = 'none';
-      aviso('Sesion caducada');
-      return;
-    }
-    if (r.ok) {
-      const b = await r.blob();
-      const u = URL.createObjectURL(b);
-      pad.style.backgroundImage = 'url(' + u + ')';
-      pad.style.color = 'transparent';
-      if (urlPrev) URL.revokeObjectURL(urlPrev);
-      urlPrev = u;
-    } else {
-      const d = await r.json();
-      aviso(d.msg);
-      pantallaOn = false; botonPantalla();
-      return;
-    }
-  } catch (e) {}
-  if (pantallaOn) pantallaT = setTimeout(pedirCaptura, 700);
+function pararBomba() {
+  if (bombaT) { clearInterval(bombaT); bombaT = null; }
+}
+
+function soltarCapas() {
+  enCurso = [false, false];
+  capas.forEach(function (el) {
+    el.onload = null;
+    el.onerror = null;
+    try { el.removeAttribute('src'); } catch (e) {}
+    el.style.display = 'none';
+  });
+}
+
+function pararVista() {
+  pantallaOn = false;
+  pararBomba();
+  soltarCapas();
+  pad.style.color = '';
+}
+
+function pausarVista() {
+  // Deja de pedir imagen (al cambiar de pestaña o bloquear el movil) pero recuerda
+  // que el usuario quiere verla, para reanudar al volver.
+  pararBomba();
+  soltarCapas();
+  pad.style.color = '#555577';
+}
+
+function ajustarFoto(ms) {
+  capMs = capMs ? (capMs * 0.7 + ms * 0.3) : ms;
+  if (capMs > 700) {
+    capAncho = Math.max(560, capAncho - 40);
+    capCalidad = Math.max(38, capCalidad - 3);
+  } else if (capMs < 260) {
+    capAncho = Math.min(820, capAncho + 20);
+    capCalidad = Math.min(60, capCalidad + 1);
+  }
+}
+
+function mostrarCapa(i, t0) {
+  const el = capas[i];
+  // La imagen ya esta cargada y decodificada: pasa al frente sin parpadeo.
+  el.style.display = 'block';
+  el.style.zIndex = 2;
+  capas[1 - i].style.zIndex = 1;
+  capas[1 - i].style.display = 'block';
+  pad.style.color = 'transparent';
+  capFallos = 0;
+  ajustarFoto(Date.now() - t0);
+}
+
+function falloFoto() {
+  capFallos++;
+  if (!pantallaOn) return;
+  if (capFallos >= 8) {
+    pararVista(); botonPantalla();
+    aviso('Se ha cortado la imagen. Vuelve a pulsar Ver pantalla.');
+  }
+}
+
+function cargarFoto(i) {
+  if (!pantallaOn || tab !== 'rem' || document.hidden) return;
+  if (enCurso[i]) return;
+  const t0 = Date.now();
+  if (window.PANEL_DEMO) { cargarFotoDemo(i, t0); return; }
+  const el = capas[i];
+  enCurso[i] = true;
+  el.onload = function () {
+    enCurso[i] = false;
+    if (!pantallaOn) return;
+    if (!el.naturalWidth) { falloFoto(); return; }
+    mostrarCapa(i, t0);
+  };
+  el.onerror = function () {
+    enCurso[i] = false;
+    falloFoto();
+  };
+  el.src = '/api/captura?w=' + capAncho + '&q=' + capCalidad +
+           '&t=' + encodeURIComponent(token) + '&_=' + Date.now();
+}
+
+function cargarFotoDemo(i, t0) {
+  // En el modo demo no hay servidor detras: la "foto" la fabrica el propio movil.
+  const el = capas[i];
+  enCurso[i] = true;
+  fetch('/api/captura').then(function (r) { return r.blob(); }).then(function (b) {
+    if (!pantallaOn) { enCurso[i] = false; return; }
+    const u = URL.createObjectURL(b);
+    el.onload = function () {
+      enCurso[i] = false;
+      if (demoUrl[i]) URL.revokeObjectURL(demoUrl[i]);   // solo la anterior
+      demoUrl[i] = u;
+      mostrarCapa(i, t0);
+    };
+    el.onerror = function () { enCurso[i] = false; URL.revokeObjectURL(u); falloFoto(); };
+    el.src = u;
+  }).catch(function () { enCurso[i] = false; falloFoto(); });
+}
+
+function bombear() {
+  if (!pantallaOn || tab !== 'rem' || document.hidden) return;
+  if (Date.now() - ultimoInicio < 1000 / capFps) return;
+  const i = enCurso[0] ? (enCurso[1] ? -1 : 1) : 0;
+  if (i < 0) return;             // las dos ocupadas: se espera a que llegue una
+  ultimoInicio = Date.now();
+  cargarFoto(i);
+}
+
+function iniciarFotos() {
+  capFallos = 0;
+  capMs = 0;
+  ultimoInicio = 0;
+  soltarCapas();
+  capas[0].style.zIndex = 2;
+  capas[1].style.zIndex = 1;
+  pad.style.color = 'transparent';
+  pararBomba();
+  // Dos imagenes seguidas en paralelo: mientras una llega, la otra ya esta en
+  // camino. Asi no hay hueco muerto entre fotograma y fotograma.
+  bombaT = setInterval(bombear, 15);
+  bombear();
 }
 
 async function togglePantalla() {
   if (pantallaOn) {
-    pantallaOn = false;
-    clearTimeout(pantallaT);
-    pad.style.backgroundImage = 'none';
-    pad.style.color = '#555577';
+    pararVista();
     botonPantalla();
     return;
   }
   if (!(await asegurarToken())) return;
+  capAncho = 760; capCalidad = 52; capFps = 10; capFallos = 0;
+  try {
+    // En datos moviles (o ahorro de datos) mejor menos peso y menos fotogramas.
+    const c = navigator.connection || {};
+    if (c.saveData || /2g|3g/.test(c.effectiveType || '')) {
+      capAncho = 640; capCalidad = 45; capFps = 6;
+    }
+  } catch (e) {}
   pantallaOn = true;
   botonPantalla();
-  pedirCaptura();
+  if (tab !== 'rem') mostrar('rem'); else iniciarFotos();
 }
+
+document.addEventListener('visibilitychange', function () {
+  if (!pantallaOn) return;
+  if (document.hidden) {
+    pausarVista();
+  } else if (tab === 'rem') {
+    iniciarFotos();
+  }
+});
 
 async function cargarComandos() {
   const cont = document.getElementById('cmds');
@@ -2885,7 +3390,7 @@ async function cargarComandos() {
 async function ejecutarComando(id) {
   const out = document.getElementById('salida');
   out.style.display = 'block';
-  out.textContent = 'Ejecutando...';
+  out.textContent = id === 'ping' ? 'Midiendo... (puede tardar unos 20 segundos)' : 'Ejecutando...';
   const d = await apiAuth('/api/comando', { id: id });
   out.textContent = d ? d.msg : 'No se pudo ejecutar';
 }
@@ -3231,6 +3736,7 @@ function verDetalle(v) {
   document.getElementById('vista_home').style.display = (v === 'home') ? 'block' : 'none';
   document.getElementById('d_cpu').style.display = (v === 'cpu') ? 'block' : 'none';
   document.getElementById('d_gpu').style.display = (v === 'gpu') ? 'block' : 'none';
+  document.getElementById('d_bat').style.display = (v === 'bat') ? 'block' : 'none';
   window.scrollTo(0, 0);
   if (v !== 'home') cargarDetalle();
 }
@@ -3309,7 +3815,14 @@ async function cargarDetalle() {
       pintarNucleos(d.por_nucleo);
       renderGrupos('cpu_datos', [{ titulo: 'General', filas: d.datos }].concat(d.grupos));
       if (d.aviso) document.getElementById('cpu_aviso').textContent = d.aviso;
-      document.getElementById('cpu_aviso').style.display = d.lhm ? 'none' : 'block';
+      document.getElementById('cpu_aviso').style.display = (d.lhm || !d.aviso) ? 'none' : 'block';
+    } else if (vista === 'bat') {
+      const r = await fetch('/api/bat_detalle');
+      const d = await r.json();
+      const msg = document.getElementById('bat_msg');
+      msg.style.display = d.ok ? 'none' : 'block';
+      if (!d.ok) msg.textContent = d.msg;
+      renderGrupos('bat_datos', d.ok ? d.grupos : []);
     } else if (vista === 'gpu') {
       const r = await fetch('/api/gpu_detalle');
       const d = await r.json();
@@ -3340,6 +3853,30 @@ function maximo(a, minimo) {
 
 // Sin tarjeta NVIDIA (por ejemplo en un Mac) se ocultan GPU y VRAM
 let hayGpu = true;
+function tiempoBat(m) {
+  const h = Math.floor(m / 60), r = m % 60;
+  return h ? (h + ' h' + (r ? ' ' + r + ' min' : '')) : (r + ' min');
+}
+
+function pintarBateria(b) {
+  document.getElementById('t_bat').style.display = b ? '' : 'none';
+  if (!b) return;
+  push(H.bat, b.pct);
+  if (b.w !== null && b.w !== undefined) push(H.batw, b.w);
+  const partes = [b.estado];
+  if (b.mins) partes.push('quedan ' + tiempoBat(b.mins));
+  if (b.w) partes.push(String(b.w).replace('.', ',') + ' W');
+  set('bat', b.pct + ' %');
+  set('bat_sub', partes.join(' \u00b7 '));
+  set('dbat_pct', b.pct + ' %');
+  set('dbat_est', b.estado);
+  set('dbat_t', b.mins ? tiempoBat(b.mins) : (b.cargando ? 'cargando' : '—'));
+  set('dbat_w', (b.w !== null && b.w !== undefined) ? String(b.w).replace('.', ',') + ' W' : '—');
+  document.getElementById('db_w_caja').style.display = (b.w !== null && b.w !== undefined) ? '' : 'none';
+  const col = b.pct <= 15 ? '#ff5252' : (b.pct <= 35 ? '#ffd740' : '#69f0ae');
+  document.getElementById('bat').style.color = col;
+}
+
 function mostrarGpu(si) {
   if (si === hayGpu) return;
   hayGpu = si;
@@ -3382,15 +3919,20 @@ async function load() {
     push(H.vram, d.vram_used);
     if (d.cpu_temp !== null) push(H.ctemp, d.cpu_temp);
     if (d.cpu_watts !== null) push(H.cwatts, d.cpu_watts);
+    pintarBateria(d.bateria);
     if (tab === 'rend') {
       if (vista === 'home') {
         draw('c_cpu', H.cpu, '0,255,170', 100);
         draw('c_gpu', H.gpu, '118,255,3', 100);
+        if (d.bateria) draw('c_bat', H.bat, '105,240,174', 100);
       } else if (vista === 'cpu') {
         draw('dc_uso', H.cpu, '0,255,170', 100);
         draw('dc_temp', H.ctemp, '255,145,0', 100);
         draw('dc_pot', H.cwatts, '255,82,82', maximo(H.cwatts, 50));
-      } else {
+      } else if (vista === 'bat') {
+        draw('db_pct', H.bat, '105,240,174', 100);
+        draw('db_w', H.batw, '255,82,82', maximo(H.batw, 20));
+      } else if (vista === 'gpu') {
         draw('dg_uso', H.gpu, '118,255,3', 100);
         draw('dg_temp', H.temp, '255,145,0', 100);
         draw('dg_pot', H.watts, '255,82,82', maximo(H.watts, 100));
@@ -3602,6 +4144,41 @@ aplicarZoom();
 pintarPersonalizar();
 aplicarAsistente();
 </script>
+<script>
+// ==DEMO_AJUSTES==
+function entrarDemo() {
+  try { menuCerrar(); } catch (e) {}
+  try { if (window.PanelAndroid && PanelAndroid.entrarDemo) { PanelAndroid.entrarDemo(); return; } } catch (e) {}
+  location.href = '/?demo=1';
+}
+
+function salirDemo() {
+  try { if (window.PanelAndroid && PanelAndroid.salirDemo) { PanelAndroid.salirDemo(); return; } } catch (e) {}
+  location.href = '/';
+}
+
+function alternarDemo() {
+  if (window.PANEL_DEMO) {
+    if (confirm('Salir del modo demo y volver a tu PC?')) salirDemo();
+  } else if (confirm('El modo demo enseña la app con datos inventados. No se toca ningun PC. Entrar?')) {
+    entrarDemo();
+  }
+}
+
+(function () {
+  if (!window.PANEL_DEMO) return;
+  token = 'demo';
+  pin = '0000';
+  archBajar = function (nombre) { aviso('Demo: ' + nombre + ' se descargaria al movil'); };
+  const bt = document.getElementById('mbtn_demo');
+  if (bt) bt.textContent = 'Salir del modo demo';
+  const b = document.createElement('div');
+  b.id = 'demo_banda';
+  b.textContent = 'MODO DEMO · datos simulados';
+  b.onclick = alternarDemo;
+  document.body.appendChild(b);
+})();
+</script>
 </body>
 </html>
 """
@@ -3663,6 +4240,39 @@ NOMBRE_DISCO = "Disco" if ES_MAC else "Disco C:"
 def home():
     return PAGE
 
+def bateria_datos():
+    """Bateria del portatil (Windows o Mac), o None en un equipo sin bateria."""
+    try:
+        b = psutil.sensors_battery()
+    except Exception:
+        b = None
+    if b is None:
+        return None
+    pct = int(round(b.percent))
+    enchufado = bool(b.power_plugged)
+    mins = None
+    if isinstance(b.secsleft, (int, float)) and b.secsleft > 0 and not enchufado:
+        mins = int(b.secsleft // 60)
+    extra = mac.bateria() if ES_MAC else None
+    cargando = enchufado and pct < 100
+    if extra:
+        enchufado = extra["enchufado"]
+        cargando = extra["cargando"]
+    if cargando:
+        estado = "Cargando"
+    elif enchufado:
+        estado = "Cargada" if pct >= 99 or (extra and extra["completa"]) else "Enchufado"
+    else:
+        estado = "Con bateria"
+    return dict(pct=pct, estado=estado, enchufado=enchufado, cargando=cargando, mins=mins,
+                w=extra["vatios"] if extra else None)
+
+def texto_tiempo(mins):
+    h, m = divmod(int(mins), 60)
+    if h and m:
+        return "%d h %d min" % (h, m)
+    return ("%d h" % h) if h else ("%d min" % m)
+
 def datos_metricas(con_red=True):
     mem = psutil.virtual_memory()
     disk = psutil.disk_usage(DISCO)
@@ -3675,6 +4285,7 @@ def datos_metricas(con_red=True):
     )
     data.update(gpu_data())
     data.update(lhm_data())
+    data["bateria"] = bateria_datos()
     if con_red:
         up, down = red_actual()
         data["net_up"] = round(up)
@@ -3818,10 +4429,56 @@ def cpu_detalle():
                    if x["tipo"].startswith("clock") and x["nombre"].lower().startswith(("core", "cpu core"))]
         if relojes:
             freq = round(max(relojes))
-    aviso = "En el Mac no se pueden leer las temperaturas ni la potencia de la CPU." if ES_MAC else ""
+    aviso = ""
+    if ES_MAC:
+        t, w = mac.sensores_cpu()
+        if t is not None:
+            datos.append(["Temperatura (sensor del Mac)", "%s °C" % n_es(t, 1)])
+        if w is not None:
+            datos.append(["Consumo de la CPU", "%s W" % n_es(w, 1)])
+        total = mac.consumo_total()
+        if total is not None:
+            datos.append(["Consumo total del Mac", "%s W" % n_es(total, 1)])
+        for i, rpm in enumerate(mac.ventiladores()):
+            datos.append(["Ventilador %d" % (i + 1), "%d rpm" % rpm])
+        if t is None:
+            aviso = "Este Mac no deja leer la temperatura de la CPU."
     return jsonify(ok=True, nombre=nombre_cpu(), freq=freq, lhm=bool(arbol), aviso=aviso,
                    por_nucleo=[round(x) for x in psutil.cpu_percent(interval=None, percpu=True)],
                    datos=datos, grupos=grupos)
+
+@app.route("/api/bat_detalle")
+def bat_detalle():
+    b = bateria_datos()
+    if b is None:
+        return jsonify(ok=False, msg="Este equipo no tiene bateria.")
+    filas = [["Carga", "%d %%" % b["pct"]], ["Estado", b["estado"]]]
+    if b["mins"]:
+        filas.append(["Tiempo restante", texto_tiempo(b["mins"])])
+    salud = []
+    ex = mac.bateria() if ES_MAC else None
+    if ex:
+        if ex["vatios"]:
+            filas.append(["Consumo" if not ex["cargando"] else "Entrando", "%s W" % n_es(ex["vatios"], 1)])
+        if ex["voltios"]:
+            filas.append(["Voltaje", "%s V" % n_es(ex["voltios"], 2)])
+        filas.append(["Corriente", "%s A" % n_es(ex["amperios"], 2)])
+        if ex["temp"] is not None:
+            filas.append(["Temperatura", "%s °C" % n_es(ex["temp"], 1)])
+        if ex["salud"] is not None:
+            salud.append(["Salud", "%d %%" % ex["salud"],
+                          "  revisala: por debajo del 80 %" if ex["salud"] < 80 else "  buen estado"])
+        if ex["cap_max"] and ex["cap_diseno"]:
+            salud.append(["Capacidad", "%d de %d mAh" % (ex["cap_max"], ex["cap_diseno"])])
+        if ex["ciclos"] is not None:
+            salud.append(["Ciclos de carga", str(ex["ciclos"]),
+                          ("  de %d previstos" % ex["ciclos_diseno"]) if ex.get("ciclos_diseno") else ""])
+        if ex["fabricante"]:
+            salud.append(["Fabricante", ex["fabricante"]])
+    grupos = [dict(titulo="Ahora", filas=filas)]
+    if salud:
+        grupos.append(dict(titulo="Estado de la bateria", filas=salud))
+    return jsonify(ok=True, bat=b, grupos=grupos)
 
 @app.route("/api/gpu_detalle")
 def gpu_detalle():
@@ -4004,6 +4661,23 @@ def consultar(S):
     if ("mas" in S and S & {"consume", "consumiendo", "gasta", "gastando", "usa", "usando", "come", "pesa", "ocupa"}) \
             or S & {"lento", "lenta", "cuelga", "colgado", "ralentiza", "pesado"}:
         return dict(tipo="hablar", texto=texto_top())
+    if S & {"bateria", "baterias", "pila", "autonomia"}:
+        b = bateria_datos()
+        if b is None:
+            return dict(tipo="hablar", texto="Este equipo no tiene batería.")
+        t = "La batería está al %d por ciento" % b["pct"]
+        if b["cargando"]:
+            t += " y se está cargando"
+        elif b["enchufado"]:
+            t += " y está enchufado"
+        elif b["mins"]:
+            h, m = divmod(b["mins"], 60)
+            t += ". Quedan unas %s" % ((("%d horas y %d minutos" % (h, m)) if h else ("%d minutos" % m)))
+        if ES_MAC:
+            ex = mac.bateria()
+            if ex and ex["salud"] is not None:
+                t += ". Su salud es del %d por ciento" % ex["salud"]
+        return dict(tipo="hablar", texto=t + ".")
     comp = None
     if S & {"cpu", "procesador"}:
         comp = "cpu"
@@ -4025,6 +4699,13 @@ def consultar(S):
     elif S & {"ventilador", "ventiladores", "fan"}:
         met = "fan"
     m = datos_metricas()
+    if ES_MAC and met == "fan" and comp in (None, "cpu"):
+        v = mac.ventiladores()
+        if not v:
+            return dict(tipo="hablar", texto="En este Mac no puedo leer los ventiladores.")
+        if len(v) == 1:
+            return dict(tipo="hablar", texto="El ventilador va a %s revoluciones por minuto." % n_es(v[0]))
+        return dict(tipo="hablar", texto="Los ventiladores van a " + " y ".join(n_es(x) for x in v) + " revoluciones por minuto.")
     if comp is None and met == "temp":
         partes = []
         if m["cpu_temp"] is not None:
@@ -4888,6 +5569,10 @@ def raton_ctl():
 
 def raton_mac(a, d):
     try:
+        # Si macOS ha retirado el permiso, los eventos se pierden sin dar error:
+        # el raton "no responde" y no hay pista de por que. Mejor decirlo claro.
+        if not mac.accesibilidad_ok():
+            return jsonify(ok=False, msg="Falta el permiso de Accesibilidad en el Mac"), 403
         if a == "mover":
             dx = max(-300, min(300, int(d.get("dx", 0))))
             dy = max(-300, min(300, int(d.get("dy", 0))))
@@ -4915,6 +5600,8 @@ def teclado_ctl():
     registrar_poco("RATON_TECLADO", "controlando el PC con raton o teclado", 120)
     d = request.get_json(silent=True) or {}
     a = str(d.get("accion", ""))
+    if ES_MAC and not mac.accesibilidad_ok():
+        return jsonify(ok=False, msg="Falta el permiso de Accesibilidad en el Mac"), 403
     try:
         if a == "texto":
             t = str(d.get("texto", ""))[:300]
@@ -4940,6 +5627,30 @@ def teclado_ctl():
     except Exception as e:
         return jsonify(ok=False, msg="No se pudo: " + str(e)), 500
 
+def _fotograma_jpeg(ancho, calidad):
+    """Un fotograma de la pantalla en JPEG (bytes), con el cursor dibujado."""
+    img = None
+    if ES_MAC:
+        try:
+            img = mac.capturar_pantalla()
+        except Exception:
+            img = None
+    if img is None:
+        img = ImageGrab.grab()              # Windows (o Mac sin Quartz)
+    ancho0 = img.width or 1
+    if ancho0 > ancho:
+        alto = max(1, int(img.height * ancho / ancho0))
+        img = img.resize((ancho, alto), Image.BILINEAR)
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    try:
+        dibujar_cursor(img, img.width / float(ancho0), pos_cursor(ancho0))
+    except Exception:
+        pass
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=calidad, subsampling=2, optimize=False)
+    return buf.getvalue()
+
 @app.route("/api/captura")
 def captura():
     if not token_valido():
@@ -4948,20 +5659,15 @@ def captura():
         return jsonify(ok=False, msg="Falta instalar pillow"), 500
     registrar_poco("PANTALLA", "viendo la pantalla del PC", 120)
     try:
-        img = ImageGrab.grab()
-        ancho0 = img.width
-        pos = pos_cursor(ancho0)
-        ancho = 1000
-        if img.width > ancho:
-            img = img.resize((ancho, int(img.height * ancho / img.width)))
-        img = img.convert("RGB")
+        # El movil puede pedir menos ancho y mas compresion si la red va justa.
         try:
-            dibujar_cursor(img, img.width / ancho0, pos)
-        except Exception:
-            pass
-        buf = io.BytesIO()
-        img.save(buf, "JPEG", quality=55)
-        r = Response(buf.getvalue(), mimetype="image/jpeg")
+            ancho = int(request.args.get("w") or 760)
+            calidad = int(request.args.get("q") or 52)
+        except (TypeError, ValueError):
+            ancho, calidad = 760, 52
+        ancho = max(480, min(1400, ancho))
+        calidad = max(35, min(80, calidad))
+        r = Response(_fotograma_jpeg(ancho, calidad), mimetype="image/jpeg")
         r.headers["Cache-Control"] = "no-store"
         return r
     except Exception:
@@ -5129,6 +5835,9 @@ def abrir():
 def puerto_libre(puerto):
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
+        # Sin esto, un socket en TIME_WAIT (de un reinicio reciente) da un falso
+        # "puerto ocupado" y el panel se niega a arrancar.
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(("0.0.0.0", puerto))
         return True
     except OSError:

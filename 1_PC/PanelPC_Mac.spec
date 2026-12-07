@@ -8,7 +8,7 @@ ICONO = os.environ.get("PANELPC_ICONO") or None
 a = Analysis(
     [os.path.join(CARPETA, "panel_mac.py")],
     pathex=[CARPETA],
-    hiddenimports=["app", "sistema_mac", "Quartz", "AppKit", "HIServices",
+    hiddenimports=["app", "sistema_mac", "smc_mac", "Quartz", "AppKit", "HIServices",
                    "PIL.ImageGrab", "PIL.ImageDraw", "psutil"],
     excludes=["tkinter", "comun", "lanzador", "instalador"],
 )

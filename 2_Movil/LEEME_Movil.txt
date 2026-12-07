@@ -42,3 +42,12 @@ CREAR EL PROYECTO DESDE CERO (Android Studio)
      y pulsa "Sync Now". Sin esto el proyecto no compila.
   5. Icono: ver "ICONO" arriba.
   6. Build > Generate App Bundles or APKs > Generate APKs.
+
+MODO DEMO (sin PC, para ensenar la app)
+  La app guarda una copia del panel cada vez que se conecta al PC. Sin conexion, en la
+  pantalla "PC no disponible" pulsa "Ver modo demo": todo funciona con datos inventados
+  y no se toca ningun ordenador.
+  Para que la demo funcione aunque la app no se haya conectado nunca, copia demo.html
+  (esta carpeta) en Android Studio dentro de app > src > main > assets (crea la carpeta
+  assets si no existe) antes de generar el APK.
+  Con el PC conectado tambien se puede entrar desde el menu (tres rayas > Modo demo).

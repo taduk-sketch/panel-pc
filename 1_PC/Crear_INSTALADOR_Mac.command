@@ -46,6 +46,30 @@ echo "[3/4] Compilando Panel PC.app..."
 "$VENV/bin/python" -m PyInstaller --noconfirm --clean \
   --distpath "$OBRA/dist" --workpath "$OBRA/build" "$CARPETA/PanelPC_Mac.spec"
 
+# Firmar con una identidad estable. Sin esto PyInstaller deja la app "adhoc" y
+# macOS invalida los permisos (Accesibilidad / Grabacion de pantalla) en cada
+# version nueva, aunque el interruptor siga encendido.
+echo "[3b/4] Firmando la app..."
+APP="$OBRA/dist/Panel PC.app"
+FIRMA="${PANELPC_FIRMA:-}"
+if [ -z "$FIRMA" ]; then
+  FIRMA="$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -1)"
+fi
+if [ -z "$FIRMA" ]; then
+  FIRMA="$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)"
+fi
+if [ -n "$FIRMA" ]; then
+  codesign --force --deep --sign "$FIRMA" --identifier es.panelpc.mac "$APP"
+  codesign --verify --deep --strict "$APP"
+  echo "    Firmada con: $FIRMA"
+else
+  echo "    AVISO: no hay ninguna identidad de firma en este Mac."
+  echo "    macOS volvera a pedir los permisos en cada version nueva."
+  echo "    Solucion: Xcode > Settings > Accounts > Manage Certificates > + Apple Development."
+fi
+
 echo "[4/4] Creando PanelPC_Mac.dmg..."
 DMGDIR="$OBRA/dmg"
 rm -rf "$DMGDIR"; mkdir -p "$DMGDIR"

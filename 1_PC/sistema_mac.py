@@ -3,8 +3,12 @@
 # Raton y teclado: Quartz (pide permiso de Accesibilidad).
 # Captura de pantalla: la hace app.py con Pillow (pide permiso de Grabacion de pantalla).
 # Volumen, apagado y similares: osascript y pmset (vienen con macOS).
+# Temperatura de la CPU y ventiladores: smc_mac.py (sin permisos de administrador, Mac con Intel).
+# Velocidad de internet: networkQuality (viene con macOS 12 o mas nuevo).
 
+import json
 import os
+import plistlib
 import platform
 import subprocess
 import time
@@ -169,6 +173,63 @@ def pos_cursor_px(ancho_img):
         return (x - b.origin.x) * esc, (y - b.origin.y) * esc
     except Exception:
         return None
+
+
+def capturar_pantalla():
+    """Captura la pantalla en proceso con Quartz, sin lanzar 'screencapture'.
+
+    PIL.ImageGrab en macOS crea un PNG de varios MB en disco por cada fotograma,
+    y eso es lo que hacia que la transmision fuera lenta e inestable. Esto lee el
+    buffer de la pantalla directamente: bastante mas rapido y sin archivos temporales.
+
+    Se pide a resolucion "nominal" (1x): en una pantalla Retina son 1440x900 en vez
+    de 2880x1800. Son 4 veces menos pixeles y, como al movil se le manda a ~760 px,
+    no se pierde nada visible. Y se lee en BGRX, que descarta el alfa de una pasada
+    (con BGRA + convert("RGB") se copiaban 15 MB por fotograma para nada).
+
+    Devuelve una imagen PIL en RGB, o None si no se puede.
+    """
+    q = _q()
+    ref = None
+    try:
+        ref = q.CGWindowListCreateImage(q.CGRectInfinite, q.kCGWindowListOptionOnScreenOnly,
+                                        q.kCGNullWindowID, q.kCGWindowImageNominalResolution)
+    except Exception:
+        ref = None
+    if ref is None:                      # por si esa funcion no estuviera disponible
+        try:
+            ref = q.CGDisplayCreateImage(q.CGMainDisplayID())
+        except Exception:
+            return None
+    if ref is None:
+        return None
+    try:
+        ancho = q.CGImageGetWidth(ref)
+        alto = q.CGImageGetHeight(ref)
+        por_fila = q.CGImageGetBytesPerRow(ref)
+        datos = q.CGDataProviderCopyData(q.CGImageGetDataProvider(ref))
+        if datos is None or not ancho or not alto:
+            return None
+        from PIL import Image
+        return Image.frombuffer("RGB", (ancho, alto), bytes(datos), "raw", "BGRX", por_fila, 1)
+    except Exception:
+        return None
+
+
+def accesibilidad_ok():
+    """True si el proceso tiene permiso de Accesibilidad (sin mostrar ningun aviso)."""
+    ahora = time.time()
+    if ESTADO.get("acc_ok") is not None and ahora - ESTADO.get("acc_visto", 0) < 2:
+        return ESTADO["acc_ok"]
+    ok = False
+    try:
+        import HIServices
+        ok = bool(HIServices.AXIsProcessTrusted())
+    except Exception:
+        ok = True
+    ESTADO["acc_ok"] = ok
+    ESTADO["acc_visto"] = ahora
+    return ok
 
 
 # ================= TECLADO =================
@@ -387,3 +448,98 @@ def permisos(pedir=True):
     except Exception:
         pass
     return acc, pant
+
+
+# ---- Sensores y velocidad de internet ----
+
+def sensores_cpu():
+    """(temperatura, vatios) de la CPU; None en lo que este Mac no permita leer."""
+    try:
+        import smc_mac
+        return smc_mac.cpu()
+    except Exception:
+        return None, None
+
+
+def consumo_total():
+    try:
+        import smc_mac
+        return smc_mac.consumo_total()
+    except Exception:
+        return None
+
+
+def ventiladores():
+    try:
+        import smc_mac
+        return smc_mac.ventiladores()
+    except Exception:
+        return []
+
+
+def _mbps(bits):
+    return ("%.1f" % (bits / 1e6)).replace(".", ",") + " Mbps"
+
+
+def velocidad_internet():
+    """Mide bajada, subida y latencia con la herramienta de macOS. None si no esta disponible."""
+    try:
+        r = _correr(["networkQuality", "-c"], timeout=90)
+        texto = r.stdout.decode("utf-8", "replace")
+        d = json.loads(texto[texto.index("{"):])
+    except Exception:
+        return None
+    lineas = []
+    if d.get("dl_throughput"):
+        lineas.append("Bajada: " + _mbps(d["dl_throughput"]))
+    if d.get("ul_throughput"):
+        lineas.append("Subida: " + _mbps(d["ul_throughput"]))
+    if d.get("base_rtt"):
+        lineas.append("Latencia: %d ms" % round(d["base_rtt"]))
+    rpm = d.get("responsiveness") or d.get("dl_responsiveness")
+    if rpm:
+        calidad = "alta" if rpm >= 1000 else ("media" if rpm >= 300 else "baja")
+        lineas.append("Respuesta de la red: %s (%d RPM)" % (calidad, round(rpm)))
+    if d.get("interface_name"):
+        lineas.append("Conexion: " + d["interface_name"])
+    return "\n".join(lineas) or None
+
+
+# ---- Bateria (ioreg, sin permisos especiales) ----
+_BAT = {"t": 0.0, "d": None}
+
+
+def bateria():
+    """Datos de la bateria interna del Mac, o None si no tiene (cache de 10 s)."""
+    ahora = time.time()
+    if ahora - _BAT["t"] < 10:
+        return _BAT["d"]
+    d = None
+    try:
+        r = _correr(["ioreg", "-rn", "AppleSmartBattery", "-a"], timeout=5)
+        lista = plistlib.loads(r.stdout) if r.stdout.strip() else []
+        b = lista[0] if lista else None
+        if b and b.get("BatteryInstalled", True):
+            v = (b.get("Voltage") or 0) / 1000.0
+            a = (b.get("InstantAmperage") or b.get("Amperage") or 0) / 1000.0
+            maxima = b.get("AppleRawMaxCapacity") or b.get("MaxCapacity")
+            diseno = b.get("DesignCapacity") or (b.get("BatteryData") or {}).get("DesignCapacity")
+            temp = b.get("Temperature")
+            d = dict(
+                ciclos=b.get("CycleCount"),
+                ciclos_diseno=b.get("DesignCycleCount9C"),
+                cap_max=maxima, cap_diseno=diseno,
+                salud=round(100.0 * maxima / diseno) if maxima and diseno else None,
+                temp=round(temp / 100.0, 1) if temp else None,
+                voltios=round(v, 2) if v else None,
+                amperios=round(a, 2),
+                vatios=round(abs(v * a), 1) if v and a else 0.0,
+                cargando=bool(b.get("IsCharging")),
+                enchufado=bool(b.get("ExternalConnected")),
+                completa=bool(b.get("FullyCharged")),
+                fabricante=b.get("Manufacturer") or "",
+            )
+    except Exception:
+        d = None
+    _BAT["t"], _BAT["d"] = ahora, d
+    return d

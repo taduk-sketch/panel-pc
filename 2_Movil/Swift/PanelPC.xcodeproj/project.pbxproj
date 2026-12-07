@@ -12,6 +12,7 @@
 		8B53B4D69B814445D8F23FD0 /* Voz.swift in Sources */ = {isa = PBXBuildFile; fileRef = 416CE97406C563E896B6CB17 /* Voz.swift */; };
 		B4AFAFD6FC0983C2EE630681 /* Biometria.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32BA8F67D0140BDF5180A278 /* Biometria.swift */; };
 		DCB5039E1B8D057334E9C8BE /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8D562B3E40B6C9EC53F38F07 /* Assets.xcassets */; };
+		A1D3E0F1B2C3D4E5F6A7B8C9 /* demo.html in Resources */ = {isa = PBXBuildFile; fileRef = A1D3E0F1B2C3D4E5F6A7B8CA /* demo.html */; };
 		F17E2DCA19396E10730148FA /* PanelViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 579A82E06C378BDF7806E471 /* PanelViewController.swift */; };
 /* End PBXBuildFile section */
 
@@ -21,6 +22,7 @@
 		579A82E06C378BDF7806E471 /* PanelViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelViewController.swift; sourceTree = "<group>"; };
 		5DAD924E921D13BB40113E23 /* Direcciones.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Direcciones.swift; sourceTree = "<group>"; };
 		8D562B3E40B6C9EC53F38F07 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A1D3E0F1B2C3D4E5F6A7B8CA /* demo.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = demo.html; sourceTree = "<group>"; };
 		B7E0DAF09D45C01332B996AC /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		BCB51839EEA339E71371A29B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F834EE3D216A129BF58B58A7 /* PanelPC.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PanelPC.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -62,6 +64,7 @@
 				32BA8F67D0140BDF5180A278 /* Biometria.swift */,
 				5DAD924E921D13BB40113E23 /* Direcciones.swift */,
 				8D562B3E40B6C9EC53F38F07 /* Assets.xcassets */,
+				A1D3E0F1B2C3D4E5F6A7B8CA /* demo.html */,
 				BCB51839EEA339E71371A29B /* Info.plist */,
 			);
 			path = PanelPC;
@@ -126,6 +129,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				DCB5039E1B8D057334E9C8BE /* Assets.xcassets in Resources */,
+				A1D3E0F1B2C3D4E5F6A7B8C9 /* demo.html in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

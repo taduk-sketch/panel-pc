@@ -53,6 +53,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -70,7 +73,10 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences("panel", MODE_PRIVATE).edit().putString("urls", lista.joinToString("\n")).apply()
         cargarUrls()
         indiceUrl = 0
-        if (urls.isNotEmpty()) webView.loadUrl(urls[0])
+        if (urls.isNotEmpty()) {
+            enDemo = false
+            webView.loadUrl(urls[0])
+        }
     }
 
     private fun normalizar(texto: String): String? {
@@ -105,6 +111,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Guardar", null)
             .setCancelable(!obligatorio)
         if (!obligatorio) constructor.setNegativeButton("Cancelar", null)
+        constructor.setNeutralButton("Ver modo demo") { _, _ -> entrarDemo() }
         val dialogo = constructor.create()
         dialogo.show()
         dialogo.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
@@ -132,20 +139,78 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val reintento = Runnable {
+        if (!enDemo && urls.isNotEmpty()) {
+            indiceUrl = (indiceUrl + 1) % urls.size
+            webView.loadUrl(urls[indiceUrl])
+        }
+    }
+
     private fun mostrarSinPC() {
         val html = "<html><body style='background:#0b0b12;color:#fff;font-family:sans-serif;" +
                 "text-align:center;padding-top:40vh'><h2>PC no disponible</h2>" +
                 "<p style='color:#8888aa'>Reintentando...</p>" +
                 "<button onclick='PanelAndroid.cambiarPC()' style='margin-top:30px;padding:12px 22px;" +
                 "border-radius:12px;border:1px solid #556;background:transparent;color:#8cf;font-size:16px'>" +
-                "Cambiar direccion del PC</button></body></html>"
+                "Cambiar direccion del PC</button><br>" +
+                "<button onclick='PanelAndroid.entrarDemo()' style='margin-top:16px;padding:12px 22px;" +
+                "border-radius:12px;border:1px solid #6a5;background:transparent;color:#9e8;font-size:16px'>" +
+                "Ver modo demo</button>" +
+                "<p style='color:#666688;font-size:13px;margin-top:10px'>Para ensenar la app sin conexion, con datos simulados</p>" +
+                "</body></html>"
         webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
-        webView.postDelayed({
-            if (urls.isNotEmpty()) {
-                indiceUrl = (indiceUrl + 1) % urls.size
-                webView.loadUrl(urls[indiceUrl])
+        webView.removeCallbacks(reintento)
+        webView.postDelayed(reintento, 4000)
+    }
+
+    // ---- modo demo: la misma pagina del panel con datos simulados, sin PC ----
+    private var enDemo = false
+
+    private fun copiaPagina(): File = File(filesDir, "panel_pagina.html")
+
+    /** Guarda la pagina del panel cada vez que se conecta, para poder abrir la demo sin conexion. */
+    private fun guardarCopiaPagina(url: String) {
+        Thread {
+            try {
+                val u = URL(url)
+                val raiz = URL(u.protocol, u.host, u.port, "/")
+                val con = raiz.openConnection() as HttpURLConnection
+                con.connectTimeout = 10000
+                con.readTimeout = 10000
+                val html = con.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                con.disconnect()
+                if (html.contains("==DEMO_INI==")) copiaPagina().writeText(html, Charsets.UTF_8)
+            } catch (e: Exception) {
             }
-        }, 4000)
+        }.start()
+    }
+
+    private fun entrarDemo() {
+        webView.removeCallbacks(reintento)
+        webView.removeCallbacks(tiempoAgotado)
+        cargando = false
+        webView.stopLoading()
+        var html = try { copiaPagina().readText(Charsets.UTF_8) } catch (e: Exception) { "" }
+        if (html.isEmpty()) {
+            html = try { assets.open("demo.html").bufferedReader(Charsets.UTF_8).use { it.readText() } } catch (e: Exception) { "" }
+        }
+        if (html.isEmpty()) {
+            Toast.makeText(this, "No hay copia del panel para la demo. Conectate una vez a tu PC y vuelve a intentarlo.", Toast.LENGTH_LONG).show()
+            return
+        }
+        html = html.replaceFirst("<head>", "<head><script>window.__PANEL_DEMO = true;</script>")
+        enDemo = true
+        webView.loadDataWithBaseURL("https://demo.panelpc.local/", html, "text/html", "utf-8", null)
+    }
+
+    private fun salirDemo() {
+        enDemo = false
+        if (urls.isEmpty()) {
+            pedirDirecciones(true)
+        } else {
+            indiceUrl = 0
+            webView.loadUrl(urls[0])
+        }
     }
     private var tts: TextToSpeech? = null
     private var ttsListo = false
@@ -286,6 +351,16 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun cambiarPC() {
             runOnUiThread { pedirDirecciones(false) }
+        }
+
+        @JavascriptInterface
+        fun entrarDemo() {
+            runOnUiThread { this@MainActivity.entrarDemo() }
+        }
+
+        @JavascriptInterface
+        fun salirDemo() {
+            runOnUiThread { this@MainActivity.salirDemo() }
         }
 
         @JavascriptInterface
@@ -498,7 +573,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 // si el PC esta apagado la conexion puede tardar mucho en fallar: se corta a los 10 s
                 webView.removeCallbacks(tiempoAgotado)
-                if (url != null && url.startsWith("http")) {
+                if (url != null && url.startsWith("http") && !url.contains("demo.panelpc.local")) {
                     cargando = true
                     webView.postDelayed(tiempoAgotado, 10000)
                 }
@@ -507,6 +582,9 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 cargando = false
                 webView.removeCallbacks(tiempoAgotado)
+                if (!enDemo && url != null && url.startsWith("http") && !url.contains("demo.panelpc.local")) {
+                    guardarCopiaPagina(url)
+                }
             }
 
             override fun onReceivedError(
