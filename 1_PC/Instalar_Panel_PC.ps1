@@ -160,6 +160,15 @@ if ($ip) {
 }
 Write-Host ""
 Write-Host "En el movil: instala la app, pon esa direccion y crea tu PIN (tres rayas > Seguridad)."
+try {
+    $c = Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/emparejar" -TimeoutSec 5
+    if ($c.codigo) {
+        Write-Host ""
+        Write-Host "Codigo de emparejamiento (la app te lo pedira al crear tu PIN):" -ForegroundColor Yellow
+        Write-Host ""
+        Write-Host ("        " + $c.codigo) -ForegroundColor Yellow
+    }
+} catch { }
 if (-not $funciona) {
     Write-Host ""
     Write-Host "Si no responde: abre 1_PC\Iniciar_Panel.bat para ver el error en pantalla." -ForegroundColor Red

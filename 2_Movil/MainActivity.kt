@@ -17,6 +17,17 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -140,6 +151,80 @@ class MainActivity : AppCompatActivity() {
 
     private fun comillas(t: String): String = JSONObject.quote(t)
 
+    // ---- huella: el codigo se guarda cifrado con una clave que solo se abre con la huella ----
+    private val aliasHuella = "panelpc_huella"
+
+    private fun huellaDisponible(): Boolean =
+        BiometricManager.from(this)
+            .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
+
+    private fun claveHuella(crear: Boolean): SecretKey? {
+        val ks = KeyStore.getInstance("AndroidKeyStore")
+        ks.load(null)
+        val existente = ks.getKey(aliasHuella, null) as? SecretKey
+        if (existente != null || !crear) return existente
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val b = KeyGenParameterSpec.Builder(
+            aliasHuella, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(true)
+            .setInvalidatedByBiometricEnrollment(true)
+        if (Build.VERSION.SDK_INT >= 30) {
+            b.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+        }
+        gen.init(b.build())
+        return gen.generateKey()
+    }
+
+    private fun olvidarHuella() {
+        try {
+            val ks = KeyStore.getInstance("AndroidKeyStore")
+            ks.load(null)
+            if (ks.containsAlias(aliasHuella)) ks.deleteEntry(aliasHuella)
+        } catch (e: Exception) {
+        }
+        getSharedPreferences("panel", MODE_PRIVATE).edit().remove("hp").remove("hi").apply()
+    }
+
+    private fun huellaTiene(): Boolean {
+        val p = getSharedPreferences("panel", MODE_PRIVATE)
+        return p.contains("hp") && p.contains("hi")
+    }
+
+    private fun pedirHuella(
+        cifrador: Cipher, titulo: String, subtitulo: String,
+        alOk: (Cipher) -> Unit, alError: (String) -> Unit
+    ) {
+        val ejecutor = ContextCompat.getMainExecutor(this)
+        val aviso = BiometricPrompt(this, ejecutor, object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                val c = result.cryptoObject?.cipher
+                if (c != null) alOk(c) else alError("No se pudo usar la huella")
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                val callado = errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                        errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                        errorCode == BiometricPrompt.ERROR_CANCELED
+                alError(if (callado) "" else errString.toString())
+            }
+        })
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(titulo)
+            .setSubtitle(subtitulo)
+            .setNegativeButtonText("Usar codigo")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            .build()
+        aviso.authenticate(info, BiometricPrompt.CryptoObject(cifrador))
+    }
+
+    private fun huellaFallo(mensaje: String, borrar: Boolean) {
+        js("huellaFallo(" + comillas(mensaje) + ", " + borrar + ")")
+    }
+
     inner class PuenteAndroid {
         @JavascriptInterface
         fun hablar() {
@@ -176,6 +261,86 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun cambiarPC() {
             runOnUiThread { pedirDirecciones(false) }
+        }
+
+        @JavascriptInterface
+        fun huellaDisponible(): Boolean = this@MainActivity.huellaDisponible()
+
+        @JavascriptInterface
+        fun huellaTiene(): Boolean = this@MainActivity.huellaTiene()
+
+        @JavascriptInterface
+        fun huellaBorrar() {
+            runOnUiThread { olvidarHuella() }
+        }
+
+        @JavascriptInterface
+        fun huellaGuardar(codigo: String) {
+            runOnUiThread {
+                try {
+                    olvidarHuella()
+                    val c = Cipher.getInstance("AES/GCM/NoPadding")
+                    c.init(Cipher.ENCRYPT_MODE, claveHuella(true))
+                    pedirHuella(c, "Activar la huella", "Confirma con tu huella", { cc ->
+                        try {
+                            val cifrado = cc.doFinal(codigo.toByteArray(Charsets.UTF_8))
+                            getSharedPreferences("panel", MODE_PRIVATE).edit()
+                                .putString("hp", Base64.encodeToString(cifrado, Base64.NO_WRAP))
+                                .putString("hi", Base64.encodeToString(cc.iv, Base64.NO_WRAP))
+                                .apply()
+                            js("huellaGuardadoOk()")
+                        } catch (e: Exception) {
+                            olvidarHuella()
+                            huellaFallo("No se pudo activar la huella", false)
+                        }
+                    }, { mensaje ->
+                        olvidarHuella()
+                        huellaFallo(mensaje, false)
+                    })
+                } catch (e: Exception) {
+                    olvidarHuella()
+                    huellaFallo("No se pudo activar la huella", false)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun huellaEntrar() {
+            runOnUiThread {
+                try {
+                    val prefs = getSharedPreferences("panel", MODE_PRIVATE)
+                    val hp = prefs.getString("hp", null)
+                    val hi = prefs.getString("hi", null)
+                    val clave = claveHuella(false)
+                    if (hp == null || hi == null || clave == null) {
+                        olvidarHuella()
+                        huellaFallo("Escribe tu codigo", true)
+                        return@runOnUiThread
+                    }
+                    val c = Cipher.getInstance("AES/GCM/NoPadding")
+                    c.init(
+                        Cipher.DECRYPT_MODE, clave,
+                        GCMParameterSpec(128, Base64.decode(hi, Base64.NO_WRAP))
+                    )
+                    pedirHuella(c, "Panel PC", "Entra con tu huella", { cc ->
+                        try {
+                            val claro = String(
+                                cc.doFinal(Base64.decode(hp, Base64.NO_WRAP)), Charsets.UTF_8
+                            )
+                            js("huellaOk(" + comillas(claro) + ")")
+                        } catch (e: Exception) {
+                            olvidarHuella()
+                            huellaFallo("Escribe tu codigo", true)
+                        }
+                    }, { mensaje -> huellaFallo(mensaje, false) })
+                } catch (e: KeyPermanentlyInvalidatedException) {
+                    olvidarHuella()
+                    huellaFallo("Tus huellas han cambiado. Escribe tu codigo", true)
+                } catch (e: Exception) {
+                    olvidarHuella()
+                    huellaFallo("Escribe tu codigo", true)
+                }
+            }
         }
 
         @JavascriptInterface

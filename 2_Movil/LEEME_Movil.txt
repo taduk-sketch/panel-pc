@@ -37,5 +37,8 @@ CREAR EL PROYECTO DESDE CERO (Android Studio)
        <queries><intent><action android:name="android.speech.RecognitionService" /></intent></queries>
      y en <application ...> anade:  android:usesCleartextTraffic="true"
      (el panel va por HTTP; el trafico viaja cifrado por Tailscale).
-  4. Icono: ver "ICONO" arriba.
-  5. Build > Generate App Bundles or APKs > Generate APKs.
+  4. Huella dactilar: en app/build.gradle.kts, dentro de dependencies { ... }, anade:
+       implementation("androidx.biometric:biometric:1.1.0")
+     y pulsa "Sync Now". Sin esto el proyecto no compila.
+  5. Icono: ver "ICONO" arriba.
+  6. Build > Generate App Bundles or APKs > Generate APKs.

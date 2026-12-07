@@ -1,0 +1,32 @@
+PANEL PC - INSTALACION
+======================
+Controla tu PC con Windows desde un movil Android, por una conexion privada y cifrada (Tailscale).
+
+EN EL PC (Windows 10 u 11)
+  1. Doble clic en  PanelPC_Instalador.exe
+     - Si Windows dice "Windows protegio su PC": pulsa "Mas informacion" y luego
+       "Ejecutar de todos modos". (El programa no esta firmado; el codigo esta publicado.)
+     - Acepta el aviso de administrador cuando salga: sirve para instalar Tailscale y abrir
+       el cortafuegos SOLO para Tailscale. Solo lo pide una vez.
+     - Abre Tailscale (icono junto al reloj) e inicia sesion. Apunta que cuenta usas.
+  2. Al terminar sale una ventana con la comprobacion de todo, la DIRECCION del PC
+     (empieza por 100.) y, la primera vez, un CODIGO DE EMPAREJAMIENTO de 6 cifras.
+
+EN EL MOVIL (Android)
+  3. Instala Tailscale desde Google Play e inicia sesion con LA MISMA cuenta que en el PC.
+  4. Copia PanelPC-xx.apk al movil y abrelo para instalar la app
+     (Android pedira permiso para instalar desde esa fuente).
+  5. Abre la app, escribe la direccion del PC, y crea tu codigo de seguridad.
+     La app te pedira el codigo de emparejamiento de 6 cifras de la ventana del PC.
+  6. Si tu movil tiene huella, la app te ofrece usarla en lugar del codigo.
+
+PARA QUITARLO TODO
+  - En el PC: menu Inicio > "Desinstalar Panel PC"
+    (o Configuracion > Aplicaciones > Panel PC > Desinstalar,
+     o volver a abrir PanelPC_Instalador.exe y elegir "No").
+    Quita el programa, los accesos, el arranque automatico, el cortafuegos y tu configuracion.
+  - En el movil: desinstala la app como cualquier otra.
+
+SEGURIDAD
+  Este programa controla tu ordenador. Usa un codigo fuerte (6 cifras o mas) y no abras
+  nunca el puerto 5000 en tu router: todo va por Tailscale.

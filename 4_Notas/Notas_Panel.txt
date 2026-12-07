@@ -1,4 +1,4 @@
-PANEL PC EN EL PIXEL - MANUAL DE USO (version 1.3)
+PANEL PC EN EL PIXEL - MANUAL DE USO (version 1.8)
 ==================================================
 
 PANTALLAS
@@ -17,7 +17,7 @@ PANTALLAS
 MENU (tres rayas, arriba a la derecha)
 - Informacion de la app, interruptor del asistente de voz, ayuda de voz.
 - Personalizar: nombre del panel, color de acento, tamano del texto, velocidad de actualizacion y vibracion (con intensidad ajustable).
-- Seguridad: crear o cambiar el PIN, ver el registro de actividad, bloqueo automatico y bloquear ahora.
+- Seguridad: crear o cambiar el PIN, ver el registro de actividad, bloqueo automatico, bloquear ahora y entrar con la huella.
 - Temas (desplegable): Cristal oscuro, Cristal claro, Gaming morado, Gaming verde, OLED negro, OLED antracita, Dragon rojo, Halcon naranja, Militar amarillo, Aura RGB, Titanio, Sobrio y Terminal.
 
 VOZ (boton del microfono, se arrastra con el dedo)
@@ -30,11 +30,13 @@ PIN Y SEGURIDAD
   Ver 3_Seguridad\Seguridad_Notas.txt
 
 ARRANCAR
-- Automatico: PanelPC.bat en shell:startup. Manual: Iniciar_Panel.bat.
-- Actualizar: 1_PC\Instalar_o_Actualizar_Panel.bat
+- Instalador de un solo archivo: PanelPC_Instalador.exe (doble clic). Arranque con
+  Windows opcional. Desinstalar: menu Inicio > Desinstalar Panel PC.
+- Con Python: PanelPC.bat en shell:startup, o Iniciar_Panel.bat a mano.
+- Actualizar con Python: 1_PC\Instalar_o_Actualizar_Panel.bat
 
 ARCHIVOS DEL PANEL (en %USERPROFILE%\panel)
-  app.py, pin.json, macros.json, accesos.json, registro.log y copias app_copia_*.py
+  pin.json, macros.json, accesos.json, registro.log, servidor.log (y app.py si usas Python)
 
 REDES
 - Tailscale: cada dispositivo tiene una IP que empieza por 100. (puede cambiar si reinstalas).

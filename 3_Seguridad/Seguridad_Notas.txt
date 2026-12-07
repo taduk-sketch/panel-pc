@@ -11,6 +11,15 @@ LO QUE HAY HECHO
 4. Registro de actividad: %USERPROFILE%\panel\registro.log (ultimas 1000 lineas).
    Anota entradas, PIN fallidos, bloqueos, energia, cerrar procesos, botones, archivos.
    Nunca guarda el PIN ni el contenido del portapapeles.
+5. Codigo de emparejamiento: mientras no exista PIN, crear el primero desde el movil exige
+   un numero de 6 cifras que solo se ve en el PC (ventana de PanelPC.exe, la ventana de
+   Iniciar_Panel o el final del instalador). Asi nadie se adelanta a crear el PIN.
+   Desde el propio PC (http://localhost:5000) no hace falta. 5 fallos = bloqueo de 60 s.
+6. Redes permitidas en el propio servidor: solo atiende a este PC, Tailscale (100.64.0.0/10)
+   y redes locales. Las conexiones desde IPs publicas se rechazan aunque el puerto 5000
+   se hubiera abierto por error en el router o el cortafuegos.
+7. Huella dactilar (app Android): el PIN se guarda cifrado con una clave del almacen seguro
+   del movil que solo se abre con la huella; cada cierto tiempo (1, 7 o 30 dias) se pide el PIN.
 
 REQUISITO
   Tailscale tiene que estar activa en el movil para entrar.
@@ -24,10 +33,11 @@ COMANDOS UTILES (PowerShell como administrador)
 SI SE OLVIDA EL PIN
   1. Borra %USERPROFILE%\panel\pin.json
   2. Reinicia el panel.
-  3. Abre la app: te pedira crear uno nuevo. Hazlo enseguida.
+  3. Abre la app: te pedira crear uno nuevo y el codigo de emparejamiento (lo ves en la
+     ventana de PanelPC.exe o de Iniciar_Panel). Hazlo enseguida.
 
 AVISOS
   - Si aparece un aviso de Windows sobre Python y el cortafuegos, pulsa CANCELAR.
   - Si en el registro ves PIN_FALLIDO desde una IP que no es tu movil, cambia el PIN.
-  - Para publicar la app a otras personas habria que mejorar mas (HTTPS propio,
-    emparejamiento por codigo, instalador). Ver el plan en las notas.
+  - Pendiente para una publicacion amplia: HTTPS propio, servidor de produccion en lugar
+    del de desarrollo de Flask, y firmar el .exe y el APK.

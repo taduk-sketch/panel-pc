@@ -11,6 +11,7 @@ import struct
 import secrets
 import unicodedata
 import socket
+import ipaddress
 from collections import deque
 import platform
 import subprocess
@@ -18,6 +19,10 @@ import xml.etree.ElementTree as ET
 import urllib.request
 import psutil
 from flask import Flask, jsonify, request, Response, send_from_directory
+
+# Carpeta de datos (PIN, botones, registro). Con el .exe se fija desde fuera;
+# con "py app.py" es la carpeta donde esta este archivo.
+DATOS_DIR = os.environ.get("PANELPC_DATOS") or os.path.dirname(os.path.abspath(__file__))
 
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -39,7 +44,7 @@ LANZADORES = {
     "chrome": ("Chrome", "chrome.exe"),
 }
 
-ARCHIVO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "accesos.json")
+ARCHIVO = os.path.join(DATOS_DIR, "accesos.json")
 CARPETAS_INICIO = [
     os.path.join(os.environ.get("ProgramData", ""), "Microsoft", "Windows", "Start Menu", "Programs"),
     os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs"),
@@ -57,7 +62,7 @@ def guardar_custom(d):
     with open(ARCHIVO, "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False, indent=1)
 
-ARCHIVO_OC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ocultos.json")
+ARCHIVO_OC = os.path.join(DATOS_DIR, "ocultos.json")
 
 def cargar_ocultos():
     try:
@@ -91,7 +96,7 @@ def escanear():
                 res[ident] = (nombre, ruta)
     return res
 
-ARCHIVO_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "registro.log")
+ARCHIVO_LOG = os.path.join(DATOS_DIR, "registro.log")
 LOG_LOCK = threading.Lock()
 LOG_POCO = {}
 
@@ -136,7 +141,7 @@ def leer_registro(n=80):
             res.append(dict(fecha=p[0], ip=p[1], evento=p[2], detalle=p[3]))
     return res
 
-ARCHIVO_PIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pin.json")
+ARCHIVO_PIN = os.path.join(DATOS_DIR, "pin.json")
 FALLOS = {"n": 0, "hasta": 0.0}
 
 def pin_guardado():
@@ -544,10 +549,41 @@ PROTEGIDOS = {
 
 app = Flask(__name__)
 
-RUTAS_LIBRES = {"/api/pin_estado", "/api/sesion", "/api/pin_crear"}
+RUTAS_LIBRES = {"/api/pin_estado", "/api/sesion", "/api/pin_crear", "/api/emparejar"}
+
+# Solo se atiende a este PC, a Tailscale y a la red local. Si alguien abriera el
+# puerto en el router por error, las conexiones desde Internet se rechazan igual.
+RED_TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
+
+def _ip(texto):
+    try:
+        ip = ipaddress.ip_address(str(texto or "").split("%")[0])
+        if ip.version == 6 and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        return ip
+    except Exception:
+        return None
+
+def ip_permitida(texto):
+    ip = _ip(texto)
+    if ip is None:
+        return False
+    return ip.is_loopback or ip.is_private or ip.is_link_local or ip in RED_TAILSCALE
+
+def es_local():
+    ip = _ip(request.remote_addr)
+    return ip is not None and ip.is_loopback
+
+# Para crear el PRIMER codigo desde el movil hace falta este numero, que solo
+# se ve en el PC (ventana de PanelPC.exe o consola). Asi nadie se te adelanta.
+CODIGO_EMPAREJAR = "%06d" % secrets.randbelow(1000000)
+FALLOS_COD = {"n": 0, "hasta": 0}
 
 @app.before_request
 def exigir_token():
+    if not ip_permitida(request.remote_addr):
+        registrar_poco("IP_RECHAZADA", str(request.remote_addr), 60)
+        return Response("Acceso no permitido", status=403)
     if request.path.startswith("/api/") and request.path not in RUTAS_LIBRES and not token_valido():
         return sin_token()
 
@@ -616,19 +652,21 @@ PAGE = """
   #setup input { width:100%; box-sizing:border-box; background:#14141f; color:#fff; border:1px solid #00ffaa; border-radius:10px; padding:14px; font-size:20px; text-align:center; margin-bottom:10px; outline:none; letter-spacing:6px; }
   #setup button { width:100%; background:#00ffaa; color:#0b0b12; border:none; border-radius:10px; padding:14px; font-size:16px; font-weight:bold; letter-spacing:2px; }
   #setup_err { color:#ff5252; min-height:20px; font-size:14px; margin-bottom:8px; }
-  #dlgnom { display:none; position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.7); z-index:100; align-items:center; justify-content:center; padding:20px; }
-  #dlgnom .caja { background:var(--card); border:1px solid var(--bord); border-radius:var(--r); padding:18px; width:100%; max-width:340px; }
-  #dlgnom h3 { margin:0 0 10px 0; color:var(--tx); font-size:15px; }
-  #dlgnom input { width:100%; box-sizing:border-box; padding:12px; border-radius:var(--rs); border:1px solid var(--bord); background:var(--card2); color:var(--tx); font-size:16px; margin-bottom:12px; }
-  #dlgnom .bfila { display:flex; gap:8px; }
-  #dlgnom .bfila button { flex:1; padding:12px; border-radius:var(--rs); border:1px solid var(--bord); background:var(--card2); color:var(--tx); font-size:14px; }
-  #dlgnom .bfila button.ok { background:var(--ac); color:#000000; font-weight:bold; }
+  .dlg { display:none; position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.7); z-index:100; align-items:center; justify-content:center; padding:20px; }
+  .dlg .caja { background:var(--card); border:1px solid var(--bord); border-radius:var(--r); padding:18px; width:100%; max-width:340px; }
+  .dlg h3 { margin:0 0 10px 0; color:var(--tx); font-size:15px; }
+  .dlg p { margin:0 0 14px 0; color:var(--mu); font-size:14px; }
+  .dlg input { width:100%; box-sizing:border-box; padding:12px; border-radius:var(--rs); border:1px solid var(--bord); background:var(--card2); color:var(--tx); font-size:16px; margin-bottom:12px; }
+  .dlg .bfila { display:flex; gap:8px; }
+  .dlg .bfila button { flex:1; padding:12px; border-radius:var(--rs); border:1px solid var(--bord); background:var(--card2); color:var(--tx); font-size:14px; }
+  .dlg .bfila button.ok { background:var(--ac); color:#000000; font-weight:bold; }
   #bloqueo { display:none; position:fixed; top:0; left:0; right:0; bottom:0; background:#0b0b12; z-index:25; align-items:center; justify-content:center; padding:20px; }
   #bloqueo .caja { width:100%; max-width:360px; text-align:center; }
   #bloqueo h2 { color:#00ffaa; font-size:18px; letter-spacing:2px; text-transform:uppercase; }
   #bloqueo p { color:#8888aa; font-size:14px; }
   #bloqueo input { width:100%; box-sizing:border-box; background:#14141f; color:#fff; border:1px solid #00ffaa; border-radius:10px; padding:14px; font-size:20px; text-align:center; margin-bottom:10px; outline:none; letter-spacing:6px; }
   #bloqueo button { width:100%; background:#00ffaa; color:#0b0b12; border:none; border-radius:10px; padding:14px; font-size:16px; font-weight:bold; letter-spacing:2px; text-transform:uppercase; }
+  #bloqueo button.sec { background:transparent; color:#00ffaa; border:1px solid #00ffaa; margin-top:10px; }
   #bloqueo_err { color:#ff5252; min-height:20px; font-size:14px; margin-bottom:8px; }
   .tap { cursor:pointer; }
   .tap:active { border-color:#00ffaa; }
@@ -769,6 +807,7 @@ PAGE = """
   body.t #setup button { background:var(--ac); color:var(--act); border-radius:var(--rb); }
   body.t #bloqueo h2 { color:var(--tx); letter-spacing:0; }
   body.t #bloqueo p { color:var(--mu); }
+  body.t #bloqueo button.sec { background:transparent; color:var(--ac); border:1px solid var(--ac); }
   body.t #bloqueo input { background:var(--card); border:var(--bord); border-radius:var(--rb); color:var(--tx); }
   body.t #bloqueo button { background:var(--ac); color:var(--act); border-radius:var(--rb); }
   body.t #pad { background-color:var(--card); border:var(--bord); border-radius:18px; }
@@ -1089,6 +1128,8 @@ PAGE = """
     <div class="caja">
       <h2>Crea tu codigo de seguridad</h2>
       <p>Te lo pediremos para cerrar programas, abrir accesos y apagar el PC. Entre 4 y 12 numeros.</p>
+      <p id="cod_txt" style="display:none">Primero escribe el <b>codigo de emparejamiento</b>: lo ves en la ventana de PanelPC del PC.</p>
+      <input id="pin_cod" type="text" inputmode="numeric" maxlength="6" placeholder="Codigo de emparejamiento" autocomplete="off" style="display:none; font-size:16px; letter-spacing:2px">
       <input id="pin1" type="password" inputmode="numeric" maxlength="12" placeholder="Codigo" autocomplete="off">
       <input id="pin2" type="password" inputmode="numeric" maxlength="12" placeholder="Repite el codigo" autocomplete="off">
       <div id="setup_err"></div>
@@ -1096,7 +1137,8 @@ PAGE = """
     </div>
   </div>
 
-  <div id="dlgnom"><div class="caja"><h3>Nombre del panel</h3><input id="nom_in" type="text" inputmode="text" maxlength="20" autocomplete="off" placeholder="Maximo 20 letras" onkeydown="if(event.key==='Enter')guardarNombre()"><div class="bfila"><button onclick="cerrarNombre()">Cancelar</button><button class="ok" onclick="guardarNombre()">Guardar</button></div></div></div>
+  <div id="dlgnom" class="dlg"><div class="caja"><h3>Nombre del panel</h3><input id="nom_in" type="text" inputmode="text" maxlength="20" autocomplete="off" placeholder="Maximo 20 letras" onkeydown="if(event.key==='Enter')guardarNombre()"><div class="bfila"><button onclick="cerrarNombre()">Cancelar</button><button class="ok" onclick="guardarNombre()">Guardar</button></div></div></div>
+  <div id="dlghuella" class="dlg"><div class="caja"><h3>Entrar con la huella</h3><p>Usa la huella del movil en lugar de escribir el codigo. Si falla, podras usar el codigo como siempre.</p><div class="bfila"><button onclick="huellaAhoraNo()">Ahora no</button><button class="ok" onclick="huellaSi()">Activar</button></div></div></div>
   <div id="bloqueo">
     <div class="caja">
       <h2>Panel bloqueado</h2>
@@ -1104,6 +1146,7 @@ PAGE = """
       <input id="pin_b" type="password" inputmode="numeric" maxlength="12" placeholder="Codigo" autocomplete="off" onkeydown="if(event.key==='Enter')entrar()">
       <div id="bloqueo_err"></div>
       <button onclick="entrar()">Entrar</button>
+      <button class="sec" id="bl_huella" style="display:none" onclick="usarHuella()">Usar huella</button>
     </div>
   </div>
 
@@ -1172,6 +1215,14 @@ PAGE = """
     <div class="mcaja" id="reg_lista" style="display:none;margin-top:8px"></div>
     <div class="msub">Bloqueo automatico</div>
     <div class="opc" id="opc_bloqueo"></div>
+    <div id="blq_huella" style="display:none">
+      <button class="mswitch" id="msw_huella" style="margin-top:12px" onclick="toggleHuella()">
+        <span class="mt"><b>Entrar con la huella</b><span>Usa la huella del movil en lugar del codigo</span></span>
+        <i></i>
+      </button>
+      <div class="msub">Pedir el codigo cada</div>
+      <div class="opc" id="opc_huellaDias"></div>
+    </div>
     <button class="mbtn" onclick="bloquearAhora()">Bloquear ahora</button>
     <div class="msec" id="msec_con" style="display:none">Conexion</div>
     <button class="mbtn" id="mbtn_pc" style="display:none;margin-top:0" onclick="menuCerrar(); PanelAndroid.cambiarPC()">Cambiar PC conectado</button>
@@ -1936,7 +1987,24 @@ let menuTienePin = true;
 function menuPin() {
   menuCerrar();
   if (menuTienePin) cambiarPin();
-  else document.getElementById('setup').style.display = 'flex';
+  else abrirSetup();
+}
+
+async function abrirSetup(estado) {
+  let pide = true;
+  try {
+    const d = estado || await (await fetchOriginal('/api/pin_estado')).json();
+    pide = d.pide_codigo !== false;
+  } catch (e) {}
+  document.getElementById('pin_cod').style.display = pide ? 'block' : 'none';
+  document.getElementById('cod_txt').style.display = pide ? 'block' : 'none';
+  document.getElementById('bloqueo').style.display = 'none';
+  document.getElementById('setup').style.display = 'flex';
+  // sin codigo en el servidor, la huella y la sesion guardadas ya no valen
+  try { PanelAndroid.huellaBorrar(); } catch (e) {}
+  guardar('huella', '0');
+  guardar('huellaPreg', '0');
+  token = ''; pin = '';
 }
 
 function menuCerrar() {
@@ -2361,22 +2429,43 @@ window.fetch = function (u, o) {
   if (api && !libre && token) {
     o.headers = Object.assign({}, o.headers || {}, { 'X-Token': token });
   }
+  const usado = token;
   return fetchOriginal(u, o).then(function (r) {
-    if (api && !libre && r.status === 401) { token = ''; mostrarBloqueo(); }
+    // solo cuenta si la sesion no ha cambiado mientras la peticion estaba en vuelo
+    if (api && !libre && r.status === 401 && token === usado) { token = ''; mostrarBloqueo(); }
     return r;
   });
 };
 
-function mostrarBloqueo() {
+function mostrarBloqueo(noComprobar) {
   const s = document.getElementById('setup');
   if (s && s.style.display === 'flex') return;
-  document.getElementById('bloqueo').style.display = 'flex';
+  const b = document.getElementById('bloqueo');
+  const yaVisible = b.style.display === 'flex';
+  b.style.display = 'flex';
+  pintarBotonHuella();
+  if (!yaVisible && huellaVigente() && !sinAutoHuella) setTimeout(usarHuella, 350);
+  sinAutoHuella = false;
+  if (!noComprobar && !yaVisible) verificarSinPin();
+}
+
+// Si el servidor ya no tiene codigo (por ejemplo se borro pin.json), la pantalla
+// de bloqueo no sirve: hay que crear uno nuevo.
+async function verificarSinPin() {
+  try {
+    const d = await (await fetchOriginal('/api/pin_estado')).json();
+    if (d && d.configurado === false) abrirSetup(d);
+  } catch (e) {}
 }
 
 async function entrar() {
   const p = document.getElementById('pin_b').value;
-  const err = document.getElementById('bloqueo_err');
   if (!p) return;
+  intentarEntrar(p, false);
+}
+
+async function intentarEntrar(p, porHuella) {
+  const err = document.getElementById('bloqueo_err');
   try {
     const r = await fetchOriginal('/api/sesion', {
       method: 'POST',
@@ -2389,12 +2478,104 @@ async function entrar() {
       document.getElementById('pin_b').value = '';
       err.textContent = '';
       document.getElementById('bloqueo').style.display = 'none';
+      if (!porHuella) { guardar('pinTs', Date.now()); ofrecerHuella(); }
+    } else if (d.msg && d.msg.indexOf('Primero crea') === 0) {
+      verificarSinPin();
+    } else if (porHuella && d.msg === 'PIN incorrecto') {
+      try { PanelAndroid.huellaBorrar(); } catch (e) {}
+      guardar('huella', '0');
+      err.textContent = 'El codigo ha cambiado. Escribelo otra vez.';
+      pintarBotonHuella();
     } else {
       err.textContent = d.msg;
     }
   } catch (e) {
     err.textContent = 'Error de conexion';
   }
+}
+
+// ---- huella (solo en la app de Android) ----
+function hayHuella() {
+  try { return !!(window.PanelAndroid && PanelAndroid.huellaDisponible && PanelAndroid.huellaDisponible()); } catch (e) { return false; }
+}
+function huellaActiva() {
+  try { return hayHuella() && leer('huella', '0') === '1' && PanelAndroid.huellaTiene(); } catch (e) { return false; }
+}
+function huellaDias() { return parseInt(leer('huellaDias', '7'), 10) || 7; }
+function huellaVigente() {
+  if (!huellaActiva()) return false;
+  const t = parseInt(leer('pinTs', '0'), 10) || 0;
+  return (Date.now() - t) < huellaDias() * 86400000;
+}
+let huellaOcupada = false;
+let sinAutoHuella = false;
+function usarHuella() {
+  if (huellaOcupada || !huellaVigente()) return;
+  huellaOcupada = true;
+  try { PanelAndroid.huellaEntrar(); } catch (e) { huellaOcupada = false; }
+}
+function huellaOk(p) {
+  huellaOcupada = false;
+  intentarEntrar(p, true);
+}
+function huellaFallo(msg, borrar) {
+  huellaOcupada = false;
+  if (borrar) { guardar('huella', '0'); pintarPersonalizar(); pintarBotonHuella(); }
+  const b = document.getElementById('bloqueo');
+  if (b && b.style.display === 'flex') document.getElementById('bloqueo_err').textContent = msg || '';
+  else if (msg) aviso(msg);
+}
+function huellaGuardadoOk() {
+  guardar('huella', '1');
+  guardar('pinTs', Date.now());
+  pintarPersonalizar();
+  aviso('Huella activada');
+}
+function activarHuella(p) {
+  try { PanelAndroid.huellaGuardar(p); } catch (e) { aviso('No se pudo activar la huella'); }
+}
+function pintarBotonHuella() {
+  const b = document.getElementById('bl_huella');
+  if (b) b.style.display = huellaVigente() ? 'block' : 'none';
+}
+function ofrecerHuella() {
+  if (hayHuella() && !huellaActiva() && leer('huellaPreg', '0') !== '1') {
+    document.getElementById('dlghuella').style.display = 'flex';
+  }
+}
+function huellaAhoraNo() {
+  guardar('huellaPreg', '1');
+  document.getElementById('dlghuella').style.display = 'none';
+}
+function huellaSi() {
+  guardar('huellaPreg', '1');
+  document.getElementById('dlghuella').style.display = 'none';
+  activarHuella(pin);
+}
+async function toggleHuella() {
+  if (huellaActiva()) {
+    try { PanelAndroid.huellaBorrar(); } catch (e) {}
+    guardar('huella', '0');
+    pintarPersonalizar();
+    aviso('Huella desactivada');
+    return;
+  }
+  let p = pin;
+  if (!p) {
+    p = prompt('Codigo de seguridad:');
+    if (!p) return;
+    try {
+      const r = await fetchOriginal('/api/sesion', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: p, minutos: bloqueoMin() })
+      });
+      const d = await r.json();
+      if (!d.ok) { aviso(d.msg); return; }
+      token = d.token; pin = p;
+    } catch (e) { aviso('Error de conexion'); return; }
+  }
+  activarHuella(p);
 }
 
 async function asegurarToken() {
@@ -2888,8 +3069,9 @@ async function comprobarPin() {
   try {
     const r = await fetch('/api/pin_estado');
     const d = await r.json();
-    document.getElementById('setup').style.display = d.configurado ? 'none' : 'flex';
-    if (d.configurado && !token) mostrarBloqueo();
+    if (d.configurado) document.getElementById('setup').style.display = 'none';
+    else abrirSetup(d);
+    if (d.configurado && !token) mostrarBloqueo(true);
   } catch (e) {}
 }
 
@@ -2903,7 +3085,7 @@ async function crearPin() {
     const r = await fetch('/api/pin_crear', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin: a })
+      body: JSON.stringify({ pin: a, codigo: document.getElementById('pin_cod').value })
     });
     const d = await r.json();
     if (d.ok) {
@@ -2935,6 +3117,7 @@ async function cambiarPin() {
     });
     const d = await r.json();
     pin = d.ok ? nuevo : '';
+    if (d.ok && huellaActiva()) activarHuella(nuevo);
     aviso(d.msg);
   } catch (e) {
     aviso('Error de conexion');
@@ -3192,6 +3375,7 @@ function aplicarZoom() {
 const RITMOS = [['Rapida', '0.6'], ['Normal', '1'], ['Ahorro', '2.5']];
 function factorRitmo() { return parseFloat(leer('ritmo', '1')) || 1; }
 
+const HDIAS = [['1 dia', '1'], ['7 dias', '7'], ['30 dias', '30']];
 const BLOQUEOS = [['5 min', '5'], ['15 min', '15'], ['30 min', '30'], ['1 hora', '60']];
 function bloqueoMin() { return parseInt(leer('bloqueoMin', '30'), 10) || 30; }
 
@@ -3233,6 +3417,17 @@ document.addEventListener('click', function (e) {
 function pintarPersonalizar() {
   pintarAcentos();
   pintarVibra();
+  const bh = document.getElementById('blq_huella');
+  if (bh) {
+    bh.style.display = hayHuella() ? 'block' : 'none';
+    const sw = document.getElementById('msw_huella');
+    if (sw) sw.className = huellaActiva() ? 'mswitch on' : 'mswitch';
+    pintarOpc('opc_huellaDias', HDIAS, String(huellaDias()), function (v) {
+      guardar('huellaDias', v);
+      pintarPersonalizar();
+      aviso('Pedire el codigo cada ' + v + (v === '1' ? ' dia' : ' dias'));
+    });
+  }
   pintarOpc('opc_zoom', ZOOMS, leer('zoom', '1'), function (v) { guardar('zoom', v); aplicarZoom(); pintarPersonalizar(); load(); cargarHistorial(); });
   pintarOpc('opc_ritmo', RITMOS, leer('ritmo', '1'), function (v) { guardar('ritmo', v); pintarPersonalizar(); });
   pintarOpc('opc_bloqueo', BLOQUEOS, String(bloqueoMin()), function (v) {
@@ -3246,6 +3441,7 @@ function pintarPersonalizar() {
 async function bloquearAhora() {
   try { await fetchOriginal('/api/salir', { method: 'POST', headers: { 'X-Token': token } }); } catch (e) {}
   token = ''; pin = '';
+  sinAutoHuella = true;
   menuCerrar();
   mostrarBloqueo();
 }
@@ -4155,7 +4351,7 @@ def portapapeles():
         return jsonify(ok=False, msg="Error con el portapapeles del PC")
 
 # ================= MACROS (BOTONES PERSONALIZADOS) =================
-ARCHIVO_MAC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "macros.json")
+ARCHIVO_MAC = os.path.join(DATOS_DIR, "macros.json")
 
 def cargar_macros():
     try:
@@ -4424,7 +4620,7 @@ def abrir_carpeta():
     except Exception:
         return jsonify(ok=False, msg="No se pudo abrir la carpeta")
 
-VERSION_PANEL = "1.7"
+VERSION_PANEL = "1.8"
 
 def ip_tailscale():
     try:
@@ -4588,13 +4784,33 @@ def registro_ver():
 
 @app.route("/api/pin_estado")
 def pin_estado():
-    return jsonify(configurado=pin_guardado() is not None)
+    return jsonify(configurado=pin_guardado() is not None, pide_codigo=not es_local())
+
+@app.route("/api/emparejar")
+def emparejar():
+    # solo lo puede pedir el propio PC (lo usa PanelPC.exe para mostrarlo)
+    if not es_local() or pin_guardado():
+        return jsonify(ok=False), 404
+    return jsonify(ok=True, codigo=CODIGO_EMPAREJAR)
 
 @app.route("/api/pin_crear", methods=["POST"])
 def pin_crear():
     if pin_guardado():
         return jsonify(ok=False, msg="Ya hay un codigo configurado"), 403
     datos = request.get_json(silent=True) or {}
+    if not es_local():
+        ahora = time.time()
+        if ahora < FALLOS_COD["hasta"]:
+            return jsonify(ok=False, msg="Demasiados intentos. Espera " + str(int(FALLOS_COD["hasta"] - ahora) + 1) + " s"), 403
+        if not hmac.compare_digest(str(datos.get("codigo", "")).strip(), CODIGO_EMPAREJAR):
+            FALLOS_COD["n"] += 1
+            registrar("EMPAREJAR_FALLIDO", "intento " + str(FALLOS_COD["n"]) + " de 5")
+            if FALLOS_COD["n"] >= 5:
+                FALLOS_COD["n"] = 0
+                FALLOS_COD["hasta"] = ahora + 60
+            time.sleep(1)
+            return jsonify(ok=False, msg="Codigo de emparejamiento incorrecto. Lo ves en la ventana de PanelPC en el PC."), 403
+        FALLOS_COD["n"] = 0
     nuevo = datos.get("pin")
     if not formato_pin_ok(nuevo):
         return jsonify(ok=False, msg="Usa entre 4 y 12 numeros"), 400
@@ -4699,7 +4915,16 @@ def abrir():
     except Exception:
         return jsonify(ok=False, msg="No se pudo abrir " + nombre + " (esta instalado?)")
 
-if __name__ == "__main__":
+def arrancar():
     registrar("PANEL_INICIADO", "version " + VERSION_PANEL)
+    if not pin_guardado():
+        print("=" * 56)
+        print("  CODIGO DE EMPAREJAMIENTO: " + CODIGO_EMPAREJAR)
+        print("  Escribelo en la app del movil al crear tu codigo de seguridad.")
+        print("=" * 56, flush=True)
     iniciar_muestreo()
     app.run(host="0.0.0.0", port=5000)
+
+
+if __name__ == "__main__":
+    arrancar()
