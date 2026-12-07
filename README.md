@@ -1,6 +1,6 @@
 # Panel PC
 
-Monitoriza y controla tu **PC con Windows o tu Mac desde el móvil Android**: temperaturas, procesos, volumen, apagado programado, ratón y teclado remotos, archivos, portapapeles y control por voz. Gratis, sin nubes de terceros y sin servicios de pago: todo corre en tu propio ordenador.
+Monitoriza y controla tu **PC con Windows o tu Mac desde el móvil (Android o iPhone)**: temperaturas, procesos, volumen, apagado programado, ratón y teclado remotos, archivos, portapapeles y control por voz. Gratis, sin nubes de terceros y sin servicios de pago: todo corre en tu propio ordenador.
 
 > Proyecto personal y de código abierto. No está afiliado a ninguna empresa.
 
@@ -19,7 +19,7 @@ Monitoriza y controla tu **PC con Windows o tu Mac desde el móvil Android**: te
 ## Cómo funciona
 
 ```
- Móvil (app Android = WebView)  ──Tailscale (cifrado)──►  PC con Windows o Mac (servidor Python/Flask, puerto 5000)
+ Móvil (app Android o iPhone = WebView)  ──Tailscale (cifrado)──►  PC con Windows o Mac (servidor Python/Flask, puerto 5000)
 ```
 
 El PC ejecuta un pequeño servidor (`app.py`). La app del móvil es una ventana a ese servidor. La conexión va por [Tailscale](https://tailscale.com) (VPN privada gratuita), de modo que **nada se abre a Internet**.
@@ -77,6 +77,18 @@ Notas para Mac:
 3. Al abrirla, escribe la dirección del PC. Después crea tu PIN: la app te pedirá un **código de emparejamiento** de 6 cifras que ves en el PC (ventana de `PanelPC.exe`, o al final del instalador).
 4. Si tu móvil tiene huella, la app te ofrece usarla en lugar del PIN. Cada 7 días (configurable) vuelve a pedir el PIN.
 
+### iPhone
+
+La app del iPhone está en `2_Movil/Swift` y hace lo mismo que la de Android (Face ID en lugar de huella, voz en español, descargas). Apple no deja instalar apps fuera de su tienda sin pasar por Xcode, así que de momento se instala así:
+
+1. En un Mac, instala **Xcode** (gratis) y abre `2_Movil/Swift/Abrir_en_Xcode.command`.
+2. En *Signing & Capabilities*, elige tu cuenta de Apple como *Team* y cambia el *Bundle Identifier* por uno tuyo.
+3. Conecta el iPhone por cable, activa **Ajustes → Privacidad y seguridad → Modo desarrollador** y pulsa ▶ en Xcode.
+4. En el iPhone: **Ajustes → General → VPN y gestión de dispositivos** → confía en tu cuenta.
+5. Instala **Tailscale** en el iPhone con la misma cuenta y escribe la dirección del PC en la app.
+
+Con una cuenta de Apple gratuita la app caduca a los 7 días: vuelve a pulsar ▶ en Xcode para renovarla.
+
 ## Seguridad: léelo
 
 Este programa **controla tu ordenador** (ratón, teclado, apagado, archivos, pantalla). Úsalo con cabeza:
@@ -95,20 +107,20 @@ Este programa **controla tu ordenador** (ratón, teclado, apagado, archivos, pan
 |---|---|
 | `INSTALAR_PANEL_PC.bat` | Instalador de un clic |
 | `1_PC/` | Servidor (`app.py`), scripts de Windows y de Mac (`sistema_mac.py`, `panel_mac.py`) |
-| `2_Movil/` | Código de la app Android (Kotlin) e iconos |
+| `2_Movil/` | Código de la app Android (Kotlin), de la app del iPhone (`Swift/`) e iconos |
 | `3_Seguridad/` | Script del cortafuegos y notas |
 | `4_Notas/` | Manual de uso y guía para reinstalar |
 
 ## Limitaciones conocidas
 
-- En el ordenador, Windows o macOS; en el móvil, solo Android.
+- En el ordenador, Windows o macOS; en el móvil, Android o iPhone (este último instalándolo con Xcode).
 - Temperatura/vatios de CPU requieren [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (opcional). GPU: NVIDIA (`nvidia-smi`).
-- El reconocimiento de voz usa el de Android y el idioma está en español.
-- Aún no está en Google Play.
+- El reconocimiento de voz usa el del propio móvil y el idioma está en español.
+- Aún no está en Google Play ni en el App Store.
 
 ## English (short)
 
-Panel PC lets you monitor and control a Windows PC or a Mac from an Android phone over a private Tailscale connection: stats, processes, volume, scheduled shutdown, remote mouse/keyboard, file transfer, clipboard and Spanish voice commands. Run `PanelPC_Instalador.exe` on Windows or open `PanelPC_Mac.dmg` on a Mac, install the APK on the phone, enter the PC's Tailscale address. **It controls your computer: use a strong PIN and never expose port 5000 to the Internet.**
+Panel PC lets you monitor and control a Windows PC or a Mac from an Android phone or an iPhone over a private Tailscale connection: stats, processes, volume, scheduled shutdown, remote mouse/keyboard, file transfer, clipboard and Spanish voice commands. Run `PanelPC_Instalador.exe` on Windows or open `PanelPC_Mac.dmg` on a Mac, install the APK on Android (or build `2_Movil/Swift` with Xcode for iPhone), enter the PC's Tailscale address. **It controls your computer: use a strong PIN and never expose port 5000 to the Internet.**
 
 ## Licencia
 

@@ -10,3 +10,5 @@ __pycache__/
 *.dmg
 Paquete_Usuario/
 .DS_Store
+xcuserdata/
+DerivedData/
