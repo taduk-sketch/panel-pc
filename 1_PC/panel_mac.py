@@ -20,7 +20,7 @@ import socket
 import plistlib
 import subprocess
 
-VERSION = "2.0"
+VERSION = "2.1"
 NOMBRE = "HocicoOS"
 PUERTO = 5000
 NOMBRE_APP = "HocicoOS.app"
@@ -361,6 +361,11 @@ def cerrar_respaldo_app(restaurar=False):
 
 def resolver_puerto():
     """El Receptor AirPlay de macOS usa el puerto 5000. Se pide desactivarlo."""
+    # Al actualizar, el panel anterior tarda unos segundos en soltar el puerto: se espera.
+    for _ in range(30):
+        if not puerto_ocupado() or estado_servidor(2) is not None:
+            break
+        time.sleep(0.5)
     while puerto_ocupado() and estado_servidor(2) is None:
         r = dialogo("El puerto %d de este Mac esta ocupado.\n\n"
                     "Casi siempre es el \"Receptor AirPlay\" de macOS. Desactivalo en:\n"

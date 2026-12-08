@@ -7,15 +7,18 @@
 # Velocidad de internet: networkQuality (viene con macOS 12 o mas nuevo).
 
 import json
+import base64
 import os
 import plistlib
 import platform
 import subprocess
+import tempfile
 import time
 
 ENV_UTF8 = dict(os.environ, LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
 
 _MODS = {}
+_MEDIA_COVER_CACHE = {"key": None, "portada": ""}
 
 
 def _q():
@@ -38,6 +41,110 @@ def osa(*lineas, timeout=10):
         return r.returncode == 0, (r.stdout or b"").decode("utf-8", "replace").strip()
     except Exception:
         return False, ""
+
+
+def _media_artwork_music():
+    ruta = ""
+    try:
+        fd, ruta = tempfile.mkstemp(prefix="hocico-media-", suffix=".jpg")
+        os.close(fd)
+        p = ruta.replace("\\", "\\\\").replace('"', '\\"')
+        script = (
+            'tell application "Music"\n'
+            'if player state is stopped then return ""\n'
+            'try\n'
+            'set artData to data of artwork 1 of current track\n'
+            'set f to open for access POSIX file "' + p + '" with write permission\n'
+            'set eof f to 0\n'
+            'write artData to f\n'
+            'close access f\n'
+            'return "ok"\n'
+            'on error\n'
+            'try\n'
+            'close access f\n'
+            'end try\n'
+            'return ""\n'
+            'end try\n'
+            'end tell'
+        )
+        ok, _ = osa(script, timeout=8)
+        if ok and os.path.isfile(ruta):
+            with open(ruta, "rb") as f:
+                data = f.read(2_000_000)
+            if data:
+                import base64
+                mime = "image/png" if data.startswith(b"\x89PNG") else "image/jpeg"
+                return "data:" + mime + ";base64," + base64.b64encode(data).decode("ascii")
+    except Exception:
+        pass
+    finally:
+        if ruta:
+            try:
+                os.remove(ruta)
+            except Exception:
+                pass
+    return ""
+
+
+def media_nowplaying():
+    """Metadatos de Spotify o Música, si alguno está reproduciendo."""
+    for app_name in ("Spotify", "Music"):
+        ok_running, running = osa('tell application "System Events" to return (name of processes) contains "' +
+                                  app_name + '"', timeout=4)
+        if not ok_running or running.strip().lower() != "true":
+            continue
+        script = (
+            'tell application "' + app_name + '"\n'
+            'if player state is stopped then return ""\n'
+            'set t to current track\n'
+            'set artUrl to ""\n'
+            'try\n'
+            'set artUrl to artwork url of t as text\n'
+            'end try\n'
+            'return (name of t as text) & tab & (artist of t as text) & tab & '
+            '(album of t as text) & tab & (duration of t as text) & tab & '
+            '(player position as text) & tab & (player state as text) & tab & artUrl\n'
+            'end tell'
+        )
+        ok, salida = osa(script, timeout=4)
+        if not ok or not salida:
+            continue
+        campos = salida.split("\t")
+        if len(campos) < 6:
+            continue
+        try:
+            duracion = float(campos[3] or 0)
+            if app_name == "Spotify":  # Spotify devuelve la duración en milisegundos.
+                duracion /= 1000.0
+            posicion = float(campos[4] or 0)
+        except (TypeError, ValueError):
+            duracion, posicion = 0.0, 0.0
+        portada = campos[6] if len(campos) > 6 else ""
+        if app_name == "Music" and not portada:
+            clave = (app_name, campos[0], campos[1], campos[2])
+            if _MEDIA_COVER_CACHE["key"] != clave:
+                _MEDIA_COVER_CACHE["key"] = clave
+                _MEDIA_COVER_CACHE["portada"] = _media_artwork_music()
+            portada = _MEDIA_COVER_CACHE["portada"]
+        return dict(disponible=True, app=app_name, titulo=campos[0], artista=campos[1],
+                    album=campos[2], duracion=max(0, duracion), posicion=max(0, posicion),
+                    estado=campos[5].lower(), portada=portada)
+    return dict(disponible=False)
+
+
+def media_control(app_name, accion):
+    if app_name not in ("Spotify", "Music") or accion not in ("toggle", "previous", "next", "play", "pause"):
+        return False
+    ok_running, running = osa('tell application "System Events" to return (name of processes) contains "' +
+                              app_name + '"', timeout=4)
+    if not ok_running or running.strip().lower() != "true":
+        return False
+    ordenes = {
+        "toggle": "playpause", "previous": "previous track", "next": "next track",
+        "play": "play", "pause": "pause",
+    }
+    ok, _ = osa('tell application "' + app_name + '" to ' + ordenes[accion], timeout=4)
+    return ok
 
 
 # ================= INFORMACION DEL EQUIPO =================
@@ -138,6 +245,12 @@ def raton_pos(x, y):
     _post(ev)
 
 
+def raton_pos_pixel(x, y):
+    q = _q()
+    ev = q.CGEventCreateMouseEvent(None, q.kCGEventMouseMoved, (float(x), float(y)), q.kCGMouseButtonLeft)
+    _post(ev)
+
+
 def _botones():
     q = _q()
     return {
@@ -221,6 +334,118 @@ def capturar_pantalla():
         por_fila = q.CGImageGetBytesPerRow(ref)
         datos = q.CGDataProviderCopyData(q.CGImageGetDataProvider(ref))
         if datos is None or not ancho or not alto:
+            return None
+        from PIL import Image
+        return Image.frombuffer("RGB", (ancho, alto), bytes(datos), "raw", "BGRX", por_fila, 1)
+    except Exception:
+        return None
+
+
+def _ventanas_quartz():
+    q = _q()
+    try:
+        opciones = q.kCGWindowListOptionOnScreenOnly | getattr(q, "kCGWindowListExcludeDesktopElements", 0)
+        items = q.CGWindowListCopyWindowInfo(opciones, q.kCGNullWindowID) or []
+    except Exception:
+        return []
+    res = []
+    for w in items:
+        try:
+            if int(w.get(q.kCGWindowLayer, 0) or 0) != 0:
+                continue
+            wid = int(w.get(q.kCGWindowNumber, 0) or 0)
+            pid = int(w.get(q.kCGWindowOwnerPID, 0) or 0)
+            nombre = str(w.get(q.kCGWindowOwnerName, "") or "").strip()
+            titulo = str(w.get(q.kCGWindowName, "") or "").strip()
+            b = w.get(q.kCGWindowBounds) or {}
+            x, y = float(b.get("X", 0)), float(b.get("Y", 0))
+            ancho, alto = float(b.get("Width", 0)), float(b.get("Height", 0))
+            if not wid or not pid or ancho < 80 or alto < 60 or not (nombre or titulo):
+                continue
+            res.append(dict(id=str(wid), pid=pid, app=nombre or titulo, nombre=titulo or nombre,
+                            left=x, top=y, right=x + ancho, bottom=y + alto,
+                            width=ancho, height=alto))
+        except Exception:
+            continue
+    return res
+
+
+_ICONOS_VENTANA = {}
+
+
+def _icono_ventana(pid):
+    ahora = time.time()
+    guardado = _ICONOS_VENTANA.get(int(pid))
+    if guardado and ahora - guardado[0] < 300:
+        return guardado[1]
+    icono = ""
+    try:
+        import AppKit
+        app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(int(pid))
+        if app:
+            url = app.executableURL()
+            if url:
+                nsimg = AppKit.NSWorkspace.sharedWorkspace().iconForFile_(url.path())
+                rep = AppKit.NSBitmapImageRep.alloc().initWithData_(nsimg.TIFFRepresentation())
+                data = rep.representationUsingType_properties_(AppKit.NSPNGFileType, {})
+                if data:
+                    icono = "data:image/png;base64," + base64.b64encode(bytes(data)).decode("ascii")
+    except Exception:
+        pass
+    _ICONOS_VENTANA[int(pid)] = (ahora, icono)
+    return icono
+
+
+def ventanas_abiertas():
+    """Ventanas normales visibles, con ID, límites e icono si macOS lo facilita."""
+    salida = []
+    for v in _ventanas_quartz():
+        item = dict(v)
+        item["icono"] = _icono_ventana(v["pid"])
+        salida.append(item)
+    return salida
+
+
+def ventana_info(window_id):
+    try:
+        ident = str(int(window_id))
+    except Exception:
+        return None
+    for v in _ventanas_quartz():
+        if v["id"] == ident:
+            return v
+    return None
+
+
+def ventana_frente(window_id):
+    v = ventana_info(window_id)
+    if not v:
+        return False
+    try:
+        import AppKit
+        app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(v["pid"])
+        if not app:
+            return False
+        app.activateWithOptions_(AppKit.NSApplicationActivateIgnoringOtherApps)
+        return True
+    except Exception:
+        return False
+
+
+def capturar_ventana(window_id):
+    """Captura únicamente una ventana Quartz, sin incluir el resto del escritorio."""
+    q = _q()
+    try:
+        ident = int(window_id)
+        opcion = getattr(q, "kCGWindowListOptionIncludingWindow", q.kCGWindowListOptionOnScreenOnly)
+        flags = getattr(q, "kCGWindowImageBoundsIgnoreFraming", 0)
+        ref = q.CGWindowListCreateImage(q.CGRectNull, opcion, ident, flags)
+        if ref is None:
+            return None
+        ancho, alto = q.CGImageGetWidth(ref), q.CGImageGetHeight(ref)
+        por_fila = q.CGImageGetBytesPerRow(ref)
+        datos = q.CGDataProviderCopyData(q.CGImageGetDataProvider(ref))
+        if not datos or not ancho or not alto:
             return None
         from PIL import Image
         return Image.frombuffer("RGB", (ancho, alto), bytes(datos), "raw", "BGRX", por_fila, 1)

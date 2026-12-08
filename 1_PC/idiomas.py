@@ -514,6 +514,81 @@ add("No se pudo recuperar el PIN. Vuelve a intentarlo desde este ordenador.", "C
 add("Reiniciar el panel", "Restart the panel", "Paleisti skydelį iš naujo", "重启面板", "Uruchom panel ponownie", "Перезапустити панель", "Paneli yeniden başlat", "Panel neu starten", "Redémarrer le panneau")
 add("El panel se ha reiniciado correctamente.", "The panel restarted successfully.", "Skydelis sėkmingai paleistas iš naujo.", "面板已成功重启。", "Panel został pomyślnie uruchomiony ponownie.", "Панель успішно перезапущено.", "Panel başarıyla yeniden başlatıldı.", "Das Panel wurde erfolgreich neu gestartet.", "Le panneau a redémarré correctement.")
 add("No se pudo reiniciar el panel. Mira ~/panel/servidor.log.", "Could not restart the panel. Check ~/panel/servidor.log.", "Nepavyko paleisti skydelio iš naujo. Patikrinkite ~/panel/servidor.log.", "无法重启面板。请查看 ~/panel/servidor.log。", "Nie udało się ponownie uruchomić panelu. Sprawdź ~/panel/servidor.log.", "Не вдалося перезапустити панель. Перевірте ~/panel/servidor.log.", "Panel yeniden başlatılamadı. ~/panel/servidor.log dosyasını kontrol et.", "Panel konnte nicht neu gestartet werden. Prüfe ~/panel/servidor.log.", "Impossible de redémarrer le panneau. Consultez ~/panel/servidor.log.")
+add("Tus apps", "Your apps", "Tavo programos", "你的应用", "Twoje aplikacje", "Твої програми", "Uygulamaların", "Deine Apps", "Vos applications")
+add("Ahora suena", "Now playing", "Dabar groja", "正在播放", "Teraz odtwarzane", "Зараз відтворюється", "Şimdi çalıyor", "Wird gerade abgespielt", "En cours de lecture")
+add("Ver app", "View app", "Peržiūrėti programą", "查看应用", "Pokaż aplikację", "Переглянути програму", "Uygulamayı göster", "App anzeigen", "Voir l’application")
+add("Ver Música", "View Music", "Peržiūrėti muziką", "查看音乐", "Pokaż Muzykę", "Переглянути Музику", "Müzik'i göster", "Musik anzeigen", "Voir Musique")
+add("Abre una app desde el panel y aparecerá aquí.", "Open an app from the panel and it will appear here.", "Atidaryk programą iš skydelio ir ji pasirodys čia.", "从面板打开应用后，它会显示在这里。", "Otwórz aplikację z panelu, a pojawi się tutaj.", "Відкрий програму з панелі, і вона з’явиться тут.", "Açtığınız uygulamalar burada görünür.", "Öffne eine App über das Panel, dann erscheint sie hier.", "Ouvrez une app depuis le panneau pour la voir ici.")
+add("Abrir / mando", "Open / remote", "Atidaryti / valdyti", "打开 / 遥控", "Otwórz / steruj", "Відкрити / керувати", "Aç / kumanda et", "Öffnen / steuern", "Ouvrir / piloter")
+add("veces abierto", "times opened", "atidaryta kartų", "次打开", "razy otwarto", "разів відкрито", "kez açıldı", "mal geöffnet", "ouvertures")
+add("Mando", "Remote", "Valdiklis", "遥控器", "Pilot", "Пульт", "Kumanda", "Fernbedienung", "Télécommande")
+add("Esta app no tiene teclas especiales. Puedes verla como ventana remota.", "This app has no special keys. You can view its window remotely.", "Ši programa neturi specialiųjų klavišų. Jos langą galite matyti nuotoliniu būdu.", "此应用没有专用快捷键。你可以远程查看它的窗口。", "Ta aplikacja nie ma specjalnych klawiszy. Możesz zdalnie wyświetlić jej okno.", "У цієї програми немає спеціальних клавіш. Її вікно можна переглянути віддалено.", "Bu uygulamada özel kısayol yok. Penceresini uzaktan görebilirsin.", "Diese App hat keine Sondertasten. Du kannst ihr Fenster aus der Ferne ansehen.", "Cette application n’a pas de touches spéciales. Vous pouvez afficher sa fenêtre à distance.")
+add("Anterior", "Previous", "Ankstesnis", "上一首", "Poprzedni", "Попередній", "Önceki", "Zurück", "Précédent")
+add("Pausa", "Pause", "Pristabdyti", "暂停", "Wstrzymaj", "Пауза", "Duraklat", "Pause", "Pause")
+add("Reproducir", "Play", "Leisti", "播放", "Odtwórz", "Відтворити", "Oynat", "Abspielen", "Lire")
+add("Ver Spotify", "View Spotify", "Peržiūrėti Spotify", "查看 Spotify", "Pokaż Spotify", "Переглянути Spotify", "Spotify'ı göster", "Spotify anzeigen", "Voir Spotify")
+add("Canales favoritos de YouTube", "Favorite YouTube channels", "Mėgstami „YouTube“ kanalai", "YouTube 收藏频道", "Ulubione kanały YouTube", "Улюблені канали YouTube", "Favori YouTube kanalları", "Bevorzugte YouTube-Kanäle", "Chaînes YouTube favorites")
+add("Nombre del canal", "Channel name", "Kanalo pavadinimas", "频道名称", "Nazwa kanału", "Назва каналу", "Kanal adı", "Kanalname", "Nom de la chaîne")
+add("Enlace, @nombre o nombre del canal", "Link, @handle or channel name", "Nuoroda, @vardas arba kanalo pavadinimas", "链接、@名称或频道名", "Link, @nazwa lub nazwa kanału", "Посилання, @ім’я або назва каналу", "Bağlantı, @ad veya kanal adı", "Lien, @nom ou nom de chaîne", "Lien, @nom ou nom de chaîne")
+add("Añadir canal", "Add channel", "Pridėti kanalą", "添加频道", "Dodaj kanał", "Додати канал", "Kanal ekle", "Kanal hinzufügen", "Ajouter la chaîne")
+add("Pausa (k)", "Pause (k)", "Pauzė (k)", "暂停 (k)", "Pauza (k)", "Пауза (k)", "Duraklat (k)", "Pause (k)", "Pause (k)")
+add("−10 s (j)", "−10 s (j)", "−10 s (j)", "−10 秒 (j)", "−10 s (j)", "−10 с (j)", "−10 sn (j)", "−10 s (j)", "−10 s (j)")
+add("+10 s (l)", "+10 s (l)", "+10 s (l)", "+10 秒 (l)", "+10 s (l)", "+10 с (l)", "+10 sn (l)", "+10 s (l)", "+10 s (l)")
+add("Volumen +", "Volume +", "Garsumas +", "音量 +", "Głośność +", "Гучність +", "Ses +", "Lautstärke +", "Volume +")
+add("Volumen −", "Volume −", "Garsumas −", "音量 −", "Głośność −", "Гучність −", "Ses −", "Lautstärke −", "Volume −")
+add("Subtítulos (c)", "Captions (c)", "Subtitrai (c)", "字幕 (c)", "Napisy (c)", "Субтитри (c)", "Altyazılar (c)", "Untertitel (c)", "Sous-titres (c)")
+add("Siguiente (⇧n)", "Next (⇧n)", "Kitas (⇧n)", "下一个 (⇧n)", "Następny (⇧n)", "Наступне (⇧n)", "Sonraki (⇧n)", "Weiter (⇧n)", "Suivant (⇧n)")
+add("Pausa/continuar", "Play/pause", "Leisti / pristabdyti", "播放/暂停", "Odtwórz/wstrzymaj", "Відтворити/пауза", "Oynat/duraklat", "Abspielen/Pause", "Lire/pause")
+add("Silencio", "Mute", "Nutildyti", "静音", "Wycisz", "Без звуку", "Sessize al", "Stumm", "Muet")
+add("Abrir Discord", "Open Discord", "Atidaryti Discord", "打开 Discord", "Otwórz Discord", "Відкрити Discord", "Discord'u aç", "Discord öffnen", "Ouvrir Discord")
+add("Silenciar micrófono", "Mute microphone", "Nutildyti mikrofoną", "静音麦克风", "Wycisz mikrofon", "Вимкнути мікрофон", "Mikrofonu sessize al", "Mikrofon stummschalten", "Couper le micro")
+add("Ensordecer", "Deafen", "Išjungti garsą", "关闭声音", "Ogłusz", "Вимкнути звук", "Sesi kapat", "Ton stummschalten", "Couper le son")
+add("Ver Discord", "View Discord", "Peržiūrėti Discord", "查看 Discord", "Pokaż Discord", "Переглянути Discord", "Discord'u göster", "Discord anzeigen", "Voir Discord")
+add("Atajo micrófono", "Microphone shortcut", "Mikrofono spartusis klavišas", "麦克风快捷键", "Skrót mikrofonu", "Ярлик мікрофона", "Mikrofon kısayolu", "Mikrofon-Tastenkürzel", "Raccourci micro")
+add("Atajo ensordecer", "Deafen shortcut", "Garso išjungimo spartusis klavišas", "关闭声音快捷键", "Skrót wyciszenia", "Ярлик вимкнення звуку", "Sesi kapatma kısayolu", "Tastenkürzel zum Stummschalten", "Raccourci couper le son")
+add("Guardar atajos", "Save shortcuts", "Išsaugoti sparčiuosius klavišus", "保存快捷键", "Zapisz skróty", "Зберегти ярлики", "Kısayolları kaydet", "Tastenkürzel speichern", "Enregistrer les raccourcis")
+add("Abrir WhatsApp", "Open WhatsApp", "Atidaryti WhatsApp", "打开 WhatsApp", "Otwórz WhatsApp", "Відкрити WhatsApp", "WhatsApp'ı aç", "WhatsApp öffnen", "Ouvrir WhatsApp")
+add("Ver WhatsApp", "View WhatsApp", "Peržiūrėti WhatsApp", "查看 WhatsApp", "Pokaż WhatsApp", "Переглянути WhatsApp", "WhatsApp'ı göster", "WhatsApp anzeigen", "Voir WhatsApp")
+add("Juegos instalados", "Installed games", "Įdiegti žaidimai", "已安装游戏", "Zainstalowane gry", "Встановлені ігри", "Yüklü oyunlar", "Installierte Spiele", "Jeux installés")
+add("Abrir Spotify", "Open Spotify", "Atidaryti Spotify", "打开 Spotify", "Otwórz Spotify", "Відкрити Spotify", "Spotify'ı aç", "Spotify öffnen", "Ouvrir Spotify")
+add("Ver ventana de esta app", "View this app window", "Rodyti šios programos langą", "查看此应用窗口", "Pokaż okno tej aplikacji", "Показати вікно цієї програми", "Bu uygulama penceresini göster", "Dieses App-Fenster anzeigen", "Voir la fenêtre de cette app")
+add("No se encontraron juegos instalados", "No installed games found", "Įdiegtų žaidimų nerasta", "未找到已安装的游戏", "Nie znaleziono zainstalowanych gier", "Встановлених ігор не знайдено", "Yüklü oyun bulunamadı", "Keine installierten Spiele gefunden", "Aucun jeu installé trouvé")
+add("Modo:", "Mode:", "Režimas:", "模式：", "Tryb:", "Режим:", "Mod:", "Modus:", "Mode :")
+add("Escritorio completo", "Full desktop", "Visas darbalaukis", "完整桌面", "Cały pulpit", "Увесь робочий стіл", "Tüm masaüstü", "Ganzer Desktop", "Bureau complet")
+add("Ventana de app", "App window", "Programos langas", "应用窗口", "Okno aplikacji", "Вікно програми", "Uygulama penceresi", "App-Fenster", "Fenêtre de l’application")
+add("Actualizar ventanas", "Refresh windows", "Atnaujinti langus", "刷新窗口", "Odśwież okna", "Оновити вікна", "Pencereleri yenile", "Fenster aktualisieren", "Actualiser les fenêtres")
+add("Elige una ventana abierta", "Choose an open window", "Pasirinkite atidarytą langą", "选择已打开的窗口", "Wybierz otwarte okno", "Виберіть відкрите вікно", "Açık bir pencere seç", "Offenes Fenster auswählen", "Choisissez une fenêtre ouverte")
+add("No hay ventanas abiertas para mostrar", "No open windows to show", "Nėra atidarytų langų", "没有可显示的打开窗口", "Brak otwartych okien do wyświetlenia", "Немає відкритих вікон для показу", "Gösterilecek açık pencere yok", "Keine offenen Fenster zum Anzeigen", "Aucune fenêtre ouverte à afficher")
+add("No se pudieron cargar las ventanas", "Could not load windows", "Nepavyko įkelti langų", "无法加载窗口", "Nie udało się wczytać okien", "Не вдалося завантажити вікна", "Pencereler yüklenemedi", "Fenster konnten nicht geladen werden", "Impossible de charger les fenêtres")
+add("No hay un reproductor compatible activo", "No compatible player is active", "Nėra aktyvaus suderinamo grotuvo", "没有活动的兼容播放器", "Brak aktywnego zgodnego odtwarzacza", "Немає активного сумісного програвача", "Etkin uyumlu oynatıcı yok", "Kein kompatibler Player aktiv", "Aucun lecteur compatible actif")
+add("Escribe el nombre o enlace del canal", "Enter the channel name or link", "Įveskite kanalo pavadinimą arba nuorodą", "请输入频道名称或链接", "Wpisz nazwę kanału lub link", "Введіть назву каналу або посилання", "Kanal adını veya bağlantısını gir", "Kanalnamen oder Link eingeben", "Saisissez le nom ou le lien de la chaîne")
+add("No se encontró el canal. Prueba con su enlace de YouTube.", "Channel not found. Try its YouTube link.", "Kanalas nerastas. Bandykite jo „YouTube“ nuorodą.", "未找到频道。请尝试其 YouTube 链接。", "Nie znaleziono kanału. Spróbuj użyć linku YouTube.", "Канал не знайдено. Спробуйте його посилання на YouTube.", "Kanal bulunamadı. YouTube bağlantısını dene.", "Kanal nicht gefunden. Versuche den YouTube-Link.", "Chaîne introuvable. Essayez son lien YouTube.")
+add("Canal no valido", "Invalid channel", "Netinkamas kanalas", "频道无效", "Nieprawidłowy kanał", "Некоректний канал", "Geçersiz kanal", "Ungültiger Kanal", "Chaîne invalide")
+add("Añade primero este canal a favoritos", "Add this channel to favorites first", "Pirmiausia įtraukite kanalą į mėgstamiausius", "请先收藏此频道", "Najpierw dodaj kanał do ulubionych", "Спочатку додайте канал до обраного", "Önce kanalı favorilere ekle", "Füge den Kanal zuerst zu den Favoriten hinzu", "Ajoutez d’abord cette chaîne aux favoris")
+add("No se pudieron cargar los vídeos", "Could not load videos", "Nepavyko įkelti vaizdo įrašų", "无法加载视频", "Nie udało się wczytać filmów", "Не вдалося завантажити відео", "Videolar yüklenemedi", "Videos konnten nicht geladen werden", "Impossible de charger les vidéos")
+add("Abriendo vídeo en el ordenador", "Opening video on the computer", "Vaizdo įrašas atidaromas kompiuteryje", "正在电脑上打开视频", "Otwieranie filmu na komputerze", "Відео відкривається на комп’ютері", "Video bilgisayarda açılıyor", "Video wird auf dem Computer geöffnet", "Ouverture de la vidéo sur l’ordinateur")
+add("No se pudo abrir el vídeo", "Could not open the video", "Nepavyko atidaryti vaizdo įrašo", "无法打开视频", "Nie udało się otworzyć filmu", "Не вдалося відкрити відео", "Video açılamadı", "Video konnte nicht geöffnet werden", "Impossible d’ouvrir la vidéo")
+add("Ese juego no aparece instalado", "That game does not appear to be installed", "Atrodo, kad šis žaidimas neįdiegtas", "此游戏似乎未安装", "Wygląda na to, że ta gra nie jest zainstalowana", "Схоже, цю гру не встановлено", "Bu oyun yüklü görünmüyor", "Dieses Spiel scheint nicht installiert zu sein", "Ce jeu ne semble pas installé")
+add("Abriendo el juego en Steam", "Opening the game in Steam", "Žaidimas atidaromas „Steam“", "正在 Steam 中打开游戏", "Otwieranie gry w Steam", "Гру відкрито у Steam", "Oyun Steam'de açılıyor", "Spiel wird in Steam geöffnet", "Ouverture du jeu dans Steam")
+add("No se pudo abrir el juego", "Could not open the game", "Nepavyko atidaryti žaidimo", "无法打开游戏", "Nie udało się otworzyć gry", "Не вдалося відкрити гру", "Oyun açılamadı", "Spiel konnte nicht geöffnet werden", "Impossible d’ouvrir le jeu")
+add("Ventana ya no disponible", "Window is no longer available", "Langas nebepasiekiamas", "窗口已不可用", "Okno jest już niedostępne", "Вікно більше недоступне", "Pencere artık kullanılamıyor", "Fenster ist nicht mehr verfügbar", "La fenêtre n’est plus disponible")
+add("No se pudo activar la ventana", "Could not activate the window", "Nepavyko aktyvinti lango", "无法激活窗口", "Nie udało się aktywować okna", "Не вдалося активувати вікно", "Pencere etkinleştirilemedi", "Fenster konnte nicht aktiviert werden", "Impossible d’activer la fenêtre")
+add("Ventana al frente", "Window brought to front", "Langas perkeltas į priekį", "窗口已置于前台", "Okno przeniesiono na pierwszy plan", "Вікно виведено на передній план", "Pencere öne getirildi", "Fenster in den Vordergrund gebracht", "Fenêtre au premier plan")
+add("Accion o ventana no valida", "Invalid action or window", "Netinkamas veiksmas arba langas", "操作或窗口无效", "Nieprawidłowa czynność lub okno", "Некоректна дія або вікно", "İşlem veya pencere geçersiz", "Ungültige Aktion oder Fenster", "Action ou fenêtre invalide")
+add("No se pudo controlar esa ventana", "Could not control that window", "Nepavyko valdyti šio lango", "无法控制该窗口", "Nie udało się sterować tym oknem", "Не вдалося керувати цим вікном", "Bu pencere kontrol edilemedi", "Dieses Fenster konnte nicht gesteuert werden", "Impossible de contrôler cette fenêtre")
+add("Atajos guardados", "Shortcuts saved", "Spartieji klavišai išsaugoti", "快捷键已保存", "Skróty zapisane", "Ярлики збережено", "Kısayollar kaydedildi", "Tastenkürzel gespeichert", "Raccourcis enregistrés")
+add("Tecla de mando no valida", "Invalid remote-control key", "Netinkamas nuotolinio valdymo klavišas", "遥控按键无效", "Nieprawidłowy klawisz pilota", "Некоректна клавіша пульта", "Kumanda tuşu geçersiz", "Ungültige Fernbedienungstaste", "Touche de commande invalide")
+add("No se pudo enviar la tecla", "Could not send the key", "Nepavyko išsiųsti klavišo", "无法发送按键", "Nie udało się wysłać klawisza", "Не вдалося надіслати клавішу", "Tuş gönderilemedi", "Taste konnte nicht gesendet werden", "Impossible d’envoyer la touche")
+add("Control multimedia simulado", "Simulated media control", "Multimedijos valdymo demonstracija", "媒体控制模拟", "Symulowane sterowanie multimediami", "Симуляція керування медіа", "Medya kontrolü simülasyonu", "Simulierte Mediensteuerung", "Commande multimédia simulée")
+add("El vídeo se abriría en el PC y pasaría a pantalla completa (demo)", "The video would open on the PC in fullscreen (demo)", "Vaizdo įrašas būtų atidarytas kompiuteryje visame ekrane (demonstracija)", "视频将在电脑上以全屏模式打开（演示）", "Film otworzyłby się na PC w trybie pełnoekranowym (demo)", "Відео відкрилося б на ПК у повноекранному режимі (демо)", "Video PC'de tam ekranda açılırdı (demo)", "Das Video würde auf dem PC im Vollbild geöffnet (Demo)", "La vidéo s’ouvrirait en plein écran sur le PC (démo)")
+add("Micrófono silenciado (demo)", "Microphone muted (demo)", "Mikrofonas nutildytas (demonstracija)", "麦克风已静音（演示）", "Mikrofon wyciszony (demo)", "Мікрофон вимкнено (демо)", "Mikrofon sessize alındı (demo)", "Mikrofon stummgeschaltet (Demo)", "Micro coupé (démo)")
+add("Ensordecer simulado", "Deafen simulated", "Garso išjungimo demonstracija", "模拟关闭声音", "Symulacja ogłuszenia", "Симуляція вимкнення звуку", "Sesi kapatma simülasyonu", "Stummschalten simuliert", "Désactivation du son simulée")
+add("Atajo enviado a Discord", "Shortcut sent to Discord", "Spartusis klavišas išsiųstas į Discord", "快捷键已发送到 Discord", "Skrót wysłano do Discord", "Ярлик надіслано в Discord", "Kısayol Discord'a gönderildi", "Tastenkürzel an Discord gesendet", "Raccourci envoyé à Discord")
+add("No se pudo enviar el atajo", "Could not send the shortcut", "Nepavyko išsiųsti sparčiojo klavišo", "无法发送快捷键", "Nie udało się wysłać skrótu", "Не вдалося надіслати ярлик", "Kısayol gönderilemedi", "Tastenkürzel konnte nicht gesendet werden", "Impossible d’envoyer le raccourci")
+add("Usa modificadores y una letra o número.", "Use modifier keys and one letter or number.", "Naudokite modifikavimo klavišus ir vieną raidę arba skaičių.", "请使用修饰键和一个字母或数字。", "Użyj klawiszy modyfikujących i jednej litery lub cyfry.", "Використайте клавіші-модифікатори й одну літеру або цифру.", "Değiştirici tuşlar ve bir harf veya rakam kullanın.", "Verwende Modifikatortasten und einen Buchstaben oder eine Zahl.", "Utilisez des touches modificatrices et une lettre ou un chiffre.")
+add("Elige primero una ventana de aplicación", "Choose an app window first", "Pirmiausia pasirinkite programos langą", "请先选择应用窗口", "Najpierw wybierz okno aplikacji", "Спочатку виберіть вікно програми", "Önce bir uygulama penceresi seç", "Wähle zuerst ein App-Fenster", "Choisissez d’abord une fenêtre d’application")
+add("Ventana abierta; elige su tarjeta en Remoto.", "Window opened; select its card in Remote.", "Langas atidarytas; pasirinkite jo kortelę skiltyje Nuotolinis.", "窗口已打开；请在远程页面选择它的卡片。", "Okno otwarte; wybierz jego kartę w widoku Zdalny.", "Вікно відкрито; виберіть його картку у вкладці «Віддалено».", "Açık pencereyi Uzaktan sekmesindeki kartından seç.", "Fenster geöffnet; wähle seine Karte unter Remote.", "Fenêtre ouverte ; sélectionnez sa carte dans À distance.")
+add("Abre primero la app en el ordenador", "Open the app on the computer first", "Pirmiausia atidarykite programą kompiuteryje", "请先在电脑上打开应用", "Najpierw otwórz aplikację na komputerze", "Спочатку відкрийте програму на комп’ютері", "Önce uygulamayı bilgisayarda aç", "Öffne zuerst die App auf dem Computer", "Ouvrez d’abord l’application sur l’ordinateur")
 
 # --------------------------------------------------------------- rumano
 # Se guarda aparte y se une al final para no tener que repetir los otros
@@ -917,6 +992,110 @@ RO.update({
 "El panel se ha reiniciado correctamente.": "Panoul a fost repornit cu succes.",
 "No se pudo reiniciar el panel. Mira ~/panel/servidor.log.": "Panoul nu a putut fi repornit. Verifică ~/panel/servidor.log.",
 })
+
+RO.update({
+"Tus apps": "Aplicațiile tale",
+"Ahora suena": "Redă acum",
+"Ver app": "Vezi aplicația",
+"Ver Música": "Vezi Muzică",
+"Abre una app desde el panel y aparecerá aquí.": "Deschide o aplicație din panou și va apărea aici.",
+"Abrir / mando": "Deschide / controlează",
+"veces abierto": "deschideri",
+"Mando": "Telecomandă",
+"Esta app no tiene teclas especiales. Puedes verla como ventana remota.": "Această aplicație nu are taste speciale. Îi poți vedea fereastra de la distanță.",
+"Anterior": "Anterior",
+"Pausa": "Pauză",
+"Reproducir": "Redă",
+"Ver Spotify": "Vezi Spotify",
+"Canales favoritos de YouTube": "Canale YouTube favorite",
+"Nombre del canal": "Numele canalului",
+"Enlace, @nombre o nombre del canal": "Link, @nume sau numele canalului",
+"Añadir canal": "Adaugă canal",
+"Pausa (k)": "Pauză (k)",
+"−10 s (j)": "−10 s (j)",
+"+10 s (l)": "+10 s (l)",
+"Volumen +": "Volum +",
+"Volumen −": "Volum −",
+"Subtítulos (c)": "Subtitrări (c)",
+"Siguiente (⇧n)": "Următorul (⇧n)",
+"Pausa/continuar": "Pauză/continuare",
+"Abrir Discord": "Deschide Discord",
+"Silenciar micrófono": "Dezactivează microfonul",
+"Ensordecer": "Dezactivează sunetul",
+"Ver Discord": "Vezi Discord",
+"Atajo micrófono": "Scurtătură microfon",
+"Atajo ensordecer": "Scurtătură dezactivare sunet",
+"Guardar atajos": "Salvează scurtăturile",
+"Abrir WhatsApp": "Deschide WhatsApp",
+"Ver WhatsApp": "Vezi WhatsApp",
+"Juegos instalados": "Jocuri instalate",
+"Abrir Spotify": "Deschide Spotify",
+"Ver ventana de esta app": "Vezi fereastra aplicației",
+"No se encontraron juegos instalados": "Nu s-au găsit jocuri instalate",
+"Modo:": "Mod:",
+"Escritorio completo": "Desktop complet",
+"Ventana de app": "Fereastră de aplicație",
+"Actualizar ventanas": "Reîmprospătează ferestrele",
+"Elige una ventana abierta": "Alege o fereastră deschisă",
+"No hay ventanas abiertas para mostrar": "Nu există ferestre deschise de afișat",
+"No se pudieron cargar las ventanas": "Ferestrele nu au putut fi încărcate",
+"No hay un reproductor compatible activo": "Nu este activ niciun player compatibil",
+"Escribe el nombre o enlace del canal": "Introdu numele sau linkul canalului",
+"No se encontró el canal. Prueba con su enlace de YouTube.": "Canalul nu a fost găsit. Încearcă linkul său YouTube.",
+"Canal no valido": "Canal invalid",
+"Añade primero este canal a favoritos": "Adaugă mai întâi acest canal la favorite",
+"No se pudieron cargar los vídeos": "Videoclipurile nu au putut fi încărcate",
+"Abriendo vídeo en el ordenador": "Se deschide videoclipul pe calculator",
+"No se pudo abrir el vídeo": "Videoclipul nu a putut fi deschis",
+"Ese juego no aparece instalado": "Jocul nu pare instalat",
+"Abriendo el juego en Steam": "Se deschide jocul în Steam",
+"No se pudo abrir el juego": "Jocul nu a putut fi deschis",
+"Ventana ya no disponible": "Fereastra nu mai este disponibilă",
+"No se pudo activar la ventana": "Fereastra nu a putut fi activată",
+"Ventana al frente": "Fereastra a fost adusă în față",
+"Accion o ventana no valida": "Acțiune sau fereastră invalidă",
+"No se pudo controlar esa ventana": "Fereastra nu a putut fi controlată",
+"Atajos guardados": "Scurtăturile au fost salvate",
+"Tecla de mando no valida": "Tastă de comandă invalidă",
+"No se pudo enviar la tecla": "Tasta nu a putut fi trimisă",
+"Control multimedia simulado": "Comandă multimedia simulată",
+"El vídeo se abriría en el PC y pasaría a pantalla completa (demo)": "Videoclipul s-ar deschide pe PC în ecran complet (demo)",
+"El vídeo se abriría en el PC y se pondría en pantalla completa (demo)": "Videoclipul s-ar deschide pe PC în ecran complet (demo)",
+"Micrófono silenciado (demo)": "Microfon dezactivat (demo)",
+"Ensordecer simulado": "Dezactivarea sunetului este simulată",
+"Atajo enviado a Discord": "Scurtătura a fost trimisă către Discord",
+"No se pudo enviar el atajo": "Scurtătura nu a putut fi trimisă",
+"Usa modificadores y una letra o número.": "Folosește taste modificatoare și o literă sau o cifră.",
+"Elige primero una ventana de aplicación": "Alege mai întâi o fereastră a aplicației",
+"Ventana abierta; elige su tarjeta en Remoto.": "Fereastra s-a deschis; alege cardul ei din secțiunea Remote.",
+"Abre primero la app en el ordenador": "Deschide mai întâi aplicația pe calculator",
+})
+
+# --------------------------------------------------------------- modo mando 2
+#   es | en | lt | zh | pl | uk | tr | de | fr | ro
+_MANDO2 = [
+    ("Ver ventana", "View window", "Rodyti langą", "查看窗口", "Pokaż okno", "Показати вікно", "Pencereyi gör", "Fenster zeigen", "Voir la fenêtre", "Vezi fereastra"),
+    ("Buscar en YouTube", "Search YouTube", "Ieškoti YouTube", "搜索 YouTube", "Szukaj w YouTube", "Пошук на YouTube", "YouTube'da ara", "Auf YouTube suchen", "Rechercher sur YouTube", "Caută pe YouTube"),
+    ("Vistos hace poco", "Recently watched", "Neseniai žiūrėti", "最近观看", "Ostatnio oglądane", "Нещодавно переглянуті", "Son izlenenler", "Zuletzt angesehen", "Vus récemment", "Văzute recent"),
+    ("Busca un vídeo y tócalo para verlo en el ordenador.", "Search for a video and tap it to watch it on the computer.", "Ieškokite vaizdo įrašo ir bakstelėkite, kad žiūrėtumėte kompiuteryje.", "搜索视频，点按即可在电脑上观看。", "Wyszukaj film i dotknij go, aby obejrzeć na komputerze.", "Знайдіть відео й торкніться, щоб дивитися на комп'ютері.", "Bir video ara ve bilgisayarda izlemek için dokun.", "Suche ein Video und tippe darauf, um es am Computer anzusehen.", "Cherchez une vidéo et touchez-la pour la regarder sur l'ordinateur.", "Caută un videoclip și atinge-l ca să-l vezi pe calculator."),
+    ("Buscando…", "Searching…", "Ieškoma…", "正在搜索…", "Szukanie…", "Пошук…", "Aranıyor…", "Suche…", "Recherche…", "Se caută…"),
+    ("Resultados", "Results", "Rezultatai", "结果", "Wyniki", "Результати", "Sonuçlar", "Ergebnisse", "Résultats", "Rezultate"),
+    ("No se pudo buscar", "Search failed", "Nepavyko ieškoti", "搜索失败", "Nie udało się wyszukać", "Не вдалося знайти", "Arama yapılamadı", "Suche fehlgeschlagen", "La recherche a échoué", "Căutarea a eșuat"),
+    ("No se pudo buscar en YouTube", "Could not search YouTube", "Nepavyko ieškoti YouTube", "无法搜索 YouTube", "Nie udało się przeszukać YouTube", "Не вдалося виконати пошук на YouTube", "YouTube'da arama yapılamadı", "YouTube-Suche fehlgeschlagen", "Impossible de rechercher sur YouTube", "Nu s-a putut căuta pe YouTube"),
+    ("Sin resultados", "No results", "Rezultatų nėra", "没有结果", "Brak wyników", "Немає результатів", "Sonuç yok", "Keine Ergebnisse", "Aucun résultat", "Niciun rezultat"),
+    ("Micrófono", "Microphone", "Mikrofonas", "麦克风", "Mikrofon", "Мікрофон", "Mikrofon", "Mikrofon", "Micro", "Microfon"),
+    ("Sonido", "Sound", "Garsas", "声音", "Dźwięk", "Звук", "Ses", "Ton", "Son", "Sunet"),
+    ("Atajos de Discord", "Discord shortcuts", "Discord spartieji klavišai", "Discord 快捷键", "Skróty Discorda", "Комбінації клавіш Discord", "Discord kısayolları", "Discord-Tastenkürzel", "Raccourcis Discord", "Scurtături Discord"),
+    ("Deben coincidir con los de Discord (Ajustes > Atajos de teclado).", "They must match Discord's (Settings > Keybinds).", "Jie turi sutapti su Discord nustatymais (Nustatymai > Klavišų susiejimai).", "必须与 Discord 中的设置一致（设置 > 按键绑定）。", "Muszą być takie same jak w Discordzie (Ustawienia > Skróty klawiszowe).", "Мають збігатися з налаштуваннями Discord (Налаштування > Гарячі клавіші).", "Discord'dakilerle aynı olmalı (Ayarlar > Tuş atamaları).", "Sie müssen mit Discord übereinstimmen (Einstellungen > Tastenbelegung).", "Ils doivent correspondre à ceux de Discord (Paramètres > Raccourcis clavier).", "Trebuie să coincidă cu cele din Discord (Setări > Combinații de taste)."),
+    ("Pon la película o serie en el ordenador y contrólala desde aquí.", "Start the movie or show on the computer and control it from here.", "Paleiskite filmą ar serialą kompiuteryje ir valdykite jį iš čia.", "在电脑上播放电影或剧集，然后在这里控制。", "Włącz film lub serial na komputerze i steruj nim stąd.", "Увімкніть фільм або серіал на комп'ютері й керуйте ним звідси.", "Filmi veya diziyi bilgisayarda başlat ve buradan kontrol et.", "Starte den Film oder die Serie am Computer und steuere sie von hier.", "Lancez le film ou la série sur l'ordinateur et contrôlez-le d'ici.", "Pornește filmul sau serialul pe calculator și controlează-l de aici."),
+    ("No suena nada", "Nothing playing", "Niekas negroja", "没有正在播放的内容", "Nic nie gra", "Нічого не грає", "Hiçbir şey çalmıyor", "Es läuft nichts", "Rien en lecture", "Nu se redă nimic"),
+    ("Siguiente", "Next", "Kitas", "下一个", "Następny", "Далі", "Sonraki", "Weiter", "Suivant", "Următorul"),
+    ("Subtítulos", "Subtitles", "Subtitrai", "字幕", "Napisy", "Субтитри", "Altyazılar", "Untertitel", "Sous-titres", "Subtitrări"),
+]
+for _f in _MANDO2:
+    if _f[0] not in T:
+        add(*_f[:9])
+    RO[_f[0]] = _f[9]
 
 for _clave, _texto in RO.items():
     if _clave in T:

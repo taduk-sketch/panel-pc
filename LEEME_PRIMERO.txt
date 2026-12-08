@@ -1,4 +1,4 @@
-HOCICOOS 2.0 — EMPIEZA AQUÍ
+HOCICOOS 2.1 — EMPIEZA AQUÍ
 ===========================
 
 INSTALAR EN WINDOWS

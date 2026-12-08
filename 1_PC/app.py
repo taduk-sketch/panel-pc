@@ -7,6 +7,7 @@ import ctypes
 import json
 import threading
 import hashlib
+import base64
 import re
 import io
 import struct
@@ -14,12 +15,14 @@ import secrets
 import unicodedata
 import socket
 import ipaddress
+import shutil
+import webbrowser
 from collections import deque
 import platform
 import subprocess
 import xml.etree.ElementTree as ET
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlparse, parse_qs, urlencode
 import psutil
 import refrigeracion
 from flask import Flask, jsonify, request, Response, send_from_directory
@@ -56,6 +59,9 @@ LANZADORES = {
     "discord": ("Discord", "discord://"),
     "spotify": ("Spotify", "spotify:"),
     "chrome": ("Chrome", "chrome.exe"),
+    "youtube": ("YouTube", "https://www.youtube.com/"),
+    "netflix": ("Netflix", "https://www.netflix.com/"),
+    "whatsapp": ("WhatsApp", "https://web.whatsapp.com/"),
 }
 if ES_MAC:
     LANZADORES = {
@@ -64,6 +70,9 @@ if ES_MAC:
         "spotify": ("Spotify", "spotify:"),
         "chrome": ("Chrome", "/Applications/Google Chrome.app"),
         "safari": ("Safari", "/Applications/Safari.app"),
+        "youtube": ("YouTube", "https://www.youtube.com/"),
+        "netflix": ("Netflix", "https://www.netflix.com/"),
+        "whatsapp": ("WhatsApp", "https://web.whatsapp.com/"),
     }
 
 # Extension de los accesos que se pueden anadir (accesos directos en Windows, apps en Mac)
@@ -76,6 +85,12 @@ def abrir_destino(destino):
     return True
 
 ARCHIVO = os.path.join(DATOS_DIR, "accesos.json")
+ARCHIVO_USO_APPS = os.path.join(DATOS_DIR, "apps_usadas.json")
+ARCHIVO_YOUTUBE = os.path.join(DATOS_DIR, "youtube_canales.json")
+ARCHIVO_DISCORD_ATAJOS = os.path.join(DATOS_DIR, "discord_atajos.json")
+YOUTUBE_CACHE = {}
+YOUTUBE_CACHE_LOCK = threading.Lock()
+MEDIA_CACHE = {"t": 0.0, "data": None}
 CARPETAS_INICIO = [
     os.path.join(os.environ.get("ProgramData", ""), "Microsoft", "Windows", "Start Menu", "Programs"),
     os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs"),
@@ -94,6 +109,50 @@ def guardar_custom(d):
         json.dump(d, f, ensure_ascii=False, indent=1)
 
 ARCHIVO_OC = os.path.join(DATOS_DIR, "ocultos.json")
+USO_APPS_LOCK = threading.Lock()
+
+def cargar_uso_apps():
+    try:
+        with open(ARCHIVO_USO_APPS, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+def registrar_uso_app(ident, nombre):
+    ident = str(ident or "")[:100]
+    if not ident:
+        return 0
+    with USO_APPS_LOCK:
+        usos = cargar_uso_apps()
+        item = usos.get(ident) if isinstance(usos.get(ident), dict) else {}
+        item.update(nombre=str(nombre or ident)[:120],
+                    veces=max(0, int(item.get("veces", 0) or 0)) + 1,
+                    ultima=int(time.time()))
+        usos[ident] = item
+        try:
+            tmp = ARCHIVO_USO_APPS + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(usos, f, ensure_ascii=False)
+            os.replace(tmp, ARCHIVO_USO_APPS)
+        except Exception:
+            pass
+        return item["veces"]
+
+def apps_mas_usadas(limite=8):
+    usos = cargar_uso_apps()
+    lista = []
+    for ident, item in usos.items():
+        if not isinstance(item, dict):
+            continue
+        try:
+            veces = max(0, int(item.get("veces", 0)))
+        except (TypeError, ValueError):
+            veces = 0
+        if veces:
+            lista.append(dict(id=str(ident), nombre=str(item.get("nombre") or ident),
+                              veces=veces, ultima=int(item.get("ultima", 0) or 0)))
+    return sorted(lista, key=lambda x: (-x["veces"], -x["ultima"], x["nombre"].lower()))[:limite]
 
 def cargar_ocultos():
     try:
@@ -306,6 +365,119 @@ def pos_cursor(ancho_img=None):
         return p.x, p.y
     except Exception:
         return None
+
+def _ventanas_windows():
+    """Enumera ventanas visibles con Win32; no exige pywin32."""
+    import ctypes.wintypes as wt
+    u = ctypes.windll.user32
+    class RECT(ctypes.Structure):
+        _fields_ = [("left", wt.LONG), ("top", wt.LONG), ("right", wt.LONG), ("bottom", wt.LONG)]
+    resultado = []
+    callback_t = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def visitar(hwnd, _):
+        try:
+            if not u.IsWindowVisible(hwnd):
+                return True
+            titulo_n = u.GetWindowTextLengthW(hwnd)
+            if titulo_n <= 0:
+                return True
+            titulo = ctypes.create_unicode_buffer(titulo_n + 1)
+            u.GetWindowTextW(hwnd, titulo, titulo_n + 1)
+            titulo = titulo.value.strip()
+            rect = RECT()
+            if not titulo or not u.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return True
+            ancho, alto = rect.right - rect.left, rect.bottom - rect.top
+            if ancho < 80 or alto < 60:
+                return True
+            pid = wt.DWORD()
+            u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            proceso = psutil.Process(int(pid.value))
+            nombre_app = proceso.name()
+            if int(pid.value) == MI_PID:
+                return True
+            resultado.append(dict(
+                id=str(int(hwnd)), pid=int(pid.value), app=nombre_app, nombre=titulo,
+                left=int(rect.left), top=int(rect.top), right=int(rect.right), bottom=int(rect.bottom),
+                width=int(ancho), height=int(alto), icono=""
+            ))
+        except Exception:
+            pass
+        return True
+    u.EnumWindows(callback_t(visitar), 0)
+    return resultado
+
+def ventanas_abiertas():
+    try:
+        return (mac.ventanas_abiertas() if ES_MAC else _ventanas_windows())[:100]
+    except Exception:
+        return []
+
+def ventana_info(window_id):
+    ident = str(window_id or "")
+    if not re.fullmatch(r"[0-9]{1,20}", ident):
+        return None
+    if ES_MAC:
+        return mac.ventana_info(ident)
+    try:
+        import ctypes.wintypes as wt
+        hwnd_value = int(ident)
+        u = u32()
+        if not u.IsWindow(hwnd_value) or not u.IsWindowVisible(hwnd_value):
+            return None
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", wt.LONG), ("top", wt.LONG), ("right", wt.LONG), ("bottom", wt.LONG)]
+        rect = RECT()
+        if not u.GetWindowRect(hwnd_value, ctypes.byref(rect)):
+            return None
+        title_n = u.GetWindowTextLengthW(hwnd_value)
+        if title_n <= 0:
+            return None
+        title = ctypes.create_unicode_buffer(title_n + 1)
+        u.GetWindowTextW(hwnd_value, title, title_n + 1)
+        pid = wt.DWORD()
+        u.GetWindowThreadProcessId(hwnd_value, ctypes.byref(pid))
+        app_name = psutil.Process(int(pid.value)).name()
+        width, height = rect.right - rect.left, rect.bottom - rect.top
+        if width < 80 or height < 60:
+            return None
+        return dict(id=ident, pid=int(pid.value), app=app_name, nombre=title.value.strip(),
+                    left=int(rect.left), top=int(rect.top), right=int(rect.right), bottom=int(rect.bottom),
+                    width=int(width), height=int(height), icono="")
+    except Exception:
+        return None
+
+def ventana_frente(window_id):
+    info = ventana_info(window_id)
+    if not info:
+        return False
+    try:
+        if ES_MAC:
+            return bool(mac.ventana_frente(info["id"]))
+        import ctypes.wintypes as wt
+        u = ctypes.windll.user32
+        hwnd = wt.HWND(int(info["id"]))
+        u.ShowWindow(hwnd, 9)  # SW_RESTORE
+        return bool(u.SetForegroundWindow(hwnd))
+    except Exception:
+        return False
+
+def capturar_ventana(window_id):
+    info = ventana_info(window_id)
+    if not info:
+        return None, None
+    try:
+        if ES_MAC:
+            imagen = mac.capturar_ventana(info["id"])
+        else:
+            try:
+                imagen = ImageGrab.grab(bbox=(info["left"], info["top"], info["right"], info["bottom"]),
+                                        all_screens=True)
+            except TypeError:
+                imagen = ImageGrab.grab(bbox=(info["left"], info["top"], info["right"], info["bottom"]))
+        return imagen, info
+    except Exception:
+        return None, info
 
 def dibujar_cursor(img, ratio, pos):
     if not pos or ImageDraw is None:
@@ -926,6 +1098,7 @@ PAGE = """
   .btn.on { border-color:#ff5252; color:#ff8a8a; }
   #pad { position:relative; overflow:hidden; height:240px; background:#14141f center/contain no-repeat; border:1px solid #00ffaa; border-radius:12px; touch-action:none; user-select:none; -webkit-user-select:none; display:flex; align-items:center; justify-content:center; color:#555577; font-size:13px; text-align:center; padding:10px; box-sizing:border-box; }
   #rem_stage { position:absolute; inset:0; transform-origin:center center; pointer-events:none; }
+  #rem_stage img:not([src]) { display:none !important; }
   #vim, #vim2 { display:none; position:absolute; left:0; top:0; width:100%; height:100%; object-fit:contain; pointer-events:none; border-radius:11px; }
   #pad_txt { position:relative; z-index:3; pointer-events:none; }
   #pad:fullscreen { width:100vw; height:100vh; min-height:100vh; border:0; border-radius:0; background:#050509; }
@@ -945,6 +1118,70 @@ PAGE = """
   .rem-tools .ed { flex:1; min-width:130px; }
   .rem-tools select { flex:1; min-width:120px; width:auto; margin:0; }
   .rem-rate { color:#aaa; font-size:12px; min-width:94px; text-align:right; }
+  #rem_ventanas { display:none; margin:6px 0; }
+  #rem_ventanas.on { display:block; }
+  #ventanas_lista { display:flex; gap:7px; overflow-x:auto; padding:2px 0 7px; }
+  .ventana-op { flex:0 0 136px; min-width:0; display:flex; align-items:center; gap:8px; text-align:left; background:var(--card,#14141f); color:var(--tx,#eee); border:var(--bord,1px solid #333); border-radius:10px; padding:7px; }
+  .ventana-op.on { border-color:var(--ac,#00ffaa); }
+  .ventana-op img,.ventana-icono { flex:0 0 30px; width:30px; height:30px; object-fit:contain; border-radius:6px; }
+  .ventana-icono { display:grid; place-items:center; background:#282838; font-weight:bold; }
+  .ventana-texto { min-width:0; }
+  .ventana-texto b,.ventana-texto small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ventana-texto small { color:#888; font-size:10px; }
+  .media-fila { display:flex; align-items:center; gap:12px; }
+  .media-portada { flex:0 0 72px; width:72px; height:72px; display:grid; place-items:center; overflow:hidden; background:#262636; border-radius:10px; font-size:30px; }
+  .media-portada img { width:100%; height:100%; object-fit:cover; }
+  .media-progreso { height:6px; border-radius:4px; background:rgba(127,127,160,.25); overflow:hidden; margin:10px 0 4px; }
+  .media-progreso i { display:block; height:100%; width:0; background:var(--ac,#00ffaa); }
+  .apps-iconos { display:flex; gap:14px; overflow-x:auto; padding:2px 2px 10px; margin-bottom:6px; scrollbar-width:none; }
+  .apps-iconos::-webkit-scrollbar { display:none; }
+  .app-ic { flex:0 0 64px; display:flex; flex-direction:column; align-items:center; gap:6px; background:none; border:0; color:var(--tx,#eee); padding:0; cursor:pointer; }
+  .app-ic i { width:56px; height:56px; border-radius:16px; display:grid; place-items:center; font-style:normal; font-weight:800; font-size:24px; color:#fff; box-shadow:0 2px 8px rgba(0,0,0,.25); }
+  .app-ic span { font-size:11px; max-width:64px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-transform:none; }
+  .mando-hoja { position:fixed; inset:0; z-index:9000; background:var(--bg,#0b0b12); display:flex; flex-direction:column;
+                padding:env(safe-area-inset-top,0) env(safe-area-inset-right,0) 0 env(safe-area-inset-left,0); }
+  .mh-cab { display:flex; align-items:center; gap:10px; padding:12px 14px; }
+  .mh-atras { width:40px; height:40px; border-radius:50%; border:0; background:var(--card,#14141f); color:var(--tx,#eee); font-size:28px; line-height:1; padding:0 0 3px; }
+  .mh-logo i { width:34px; height:34px; border-radius:10px; display:grid; place-items:center; font-style:normal; font-weight:800; color:#fff; }
+  .mh-titulo { flex:1; font-size:20px; font-weight:700; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .mh-cuerpo { flex:1; overflow-y:auto; padding:0 14px 12px; -webkit-overflow-scrolling:touch; }
+  .mh-sub { color:var(--mu,#8888aa); font-size:13px; margin:4px 2px 10px; }
+  .mh-buscar .entrada { margin-bottom:6px; font-size:17px; }
+  .mh-videos { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:12px; }
+  .mh-video { display:flex; flex-direction:column; gap:6px; background:none; border:0; padding:0; color:var(--tx,#eee); text-align:left; cursor:pointer; }
+  .mh-video .mini { position:relative; width:100%; aspect-ratio:16/9; border-radius:12px; overflow:hidden; background:var(--card,#14141f); }
+  .mh-video .mini img { width:100%; height:100%; object-fit:cover; display:block; }
+  .mh-video .dur { position:absolute; right:6px; bottom:6px; background:rgba(0,0,0,.8); color:#fff; font-size:11px; padding:2px 5px; border-radius:5px; }
+  .mh-video b { font-size:13px; font-weight:600; line-height:1.3; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; text-transform:none; }
+  .mh-video small { color:var(--mu,#8888aa); font-size:11px; }
+  .mh-juegos { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; }
+  .mh-juego { background:none; border:0; padding:0; color:var(--tx,#eee); text-align:left; cursor:pointer; }
+  .mh-juego img { width:100%; aspect-ratio:460/215; object-fit:cover; border-radius:10px; display:block; background:var(--card,#14141f); }
+  .mh-juego span { display:block; font-size:12px; margin-top:5px; text-transform:none; }
+  .mh-grandes { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:10px 0 16px; }
+  .mh-grande { aspect-ratio:1; border-radius:22px; border:0; background:var(--card,#14141f); color:var(--tx,#eee); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; font-size:16px; font-weight:600; }
+  .mh-grande svg { width:46px; height:46px; }
+  .mh-ajustes summary { color:var(--mu,#8888aa); font-size:13px; padding:6px 2px; cursor:pointer; }
+  .mh-disco { text-align:center; padding-top:8px; }
+  .mh-portada { width:min(70vw,300px); aspect-ratio:1; margin:6px auto 16px; border-radius:18px; overflow:hidden; background:var(--card,#14141f); display:grid; place-items:center; font-size:70px; box-shadow:0 10px 30px rgba(0,0,0,.35); }
+  .mh-portada img { width:100%; height:100%; object-fit:cover; }
+  .mh-track { font-size:20px; font-weight:700; }
+  .mh-controles { padding:10px 14px calc(14px + env(safe-area-inset-bottom,0)); background:var(--card,#14141f); }
+  .mh-controles:empty { display:none; }
+  .mh-trans { display:flex; justify-content:center; align-items:center; gap:14px; flex-wrap:wrap; }
+  .mh-ic { width:54px; height:54px; border-radius:50%; border:0; background:var(--card2,#23233a); color:var(--tx,#eee); display:grid; place-items:center; padding:0; font-size:13px; font-weight:700; }
+  .mh-ic svg { width:24px; height:24px; }
+  .mh-ic.mh-play { width:68px; height:68px; background:var(--ac,#00ffaa); color:var(--act,#0b0b12); }
+  .mh-ic.mh-play svg { width:30px; height:30px; }
+  .mh-trans + .mh-trans { margin-top:10px; }
+  body.con-mando { overflow:hidden; }
+  .app-frecuente { flex:0 0 128px; display:flex; flex-direction:column; gap:5px; background:var(--card,#14141f); color:var(--tx,#eee); border:var(--bord,1px solid #333); border-radius:12px; padding:9px; }
+  .mando-panel { margin:8px 0 12px; }
+  .mando-youtube-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:8px; }
+  .video-card { display:flex; gap:8px; align-items:center; background:var(--card,#14141f); border:var(--bord,1px solid #333); border-radius:10px; padding:7px; color:var(--tx,#eee); text-align:left; }
+  .video-card img { width:96px; height:54px; object-fit:cover; border-radius:6px; }
+  .video-card span { min-width:0; overflow:hidden; }
+  .mando-botones { display:flex; flex-wrap:wrap; gap:7px; margin:8px 0; }
   .mod-key.on { color:#00131a !important; background:#18ffff !important; border-color:#18ffff !important; }
   .entrada { width:100%; box-sizing:border-box; background:#14141f; color:#fff; border:1px solid #23233a; border-radius:10px; padding:12px; font-size:16px; margin-bottom:8px; outline:none; }
   #salida { display:none; background:#0b0b12; border:1px solid #23233a; border-radius:8px; padding:10px; margin-top:8px; font-size:12px; white-space:pre-wrap; max-height:200px; overflow:auto; color:#cfd8dc; }
@@ -1528,6 +1765,49 @@ PAGE = """
     </div>
   </div>
 
+  <div id="mando_hoja" class="mando-hoja" style="display:none" role="dialog" aria-modal="true">
+    <div class="mh-cab">
+      <button class="mh-atras" onclick="mandoCerrar()" aria-label="Volver">&#8249;</button>
+      <div class="mh-logo" id="mh_logo"></div>
+      <div class="mh-titulo" id="mando_titulo">Mando</div>
+      <button class="ed" id="mh_ventana" onclick="verVentanaApp(appMandoActual)">Ver ventana</button>
+    </div>
+    <div class="mh-cuerpo">
+      <div id="mando_youtube" class="mh-sec" style="display:none">
+        <form class="mh-buscar" onsubmit="youtubeBuscar(event)">
+          <input id="yt_q" type="search" class="entrada" placeholder="Buscar en YouTube" autocomplete="off" autocapitalize="off" enterkeyhint="search">
+        </form>
+        <div class="mh-sub" id="yt_sub">Vistos hace poco</div>
+        <div class="mh-videos" id="youtube_videos"></div>
+      </div>
+      <div id="mando_steam" class="mh-sec" style="display:none"><div class="mh-juegos" id="steam_juegos"></div></div>
+      <div id="mando_discord" class="mh-sec" style="display:none">
+        <div class="mh-grandes">
+          <button class="mh-grande" onclick="discordAccion('mic')"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span>Micrófono</span></button>
+          <button class="mh-grande" onclick="discordAccion('deafen')"><svg viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2" stroke="currentColor" stroke-width="2" fill="none"/><rect x="3" y="13" width="5" height="7" rx="2" fill="currentColor"/><rect x="16" y="13" width="5" height="7" rx="2" fill="currentColor"/></svg><span>Sonido</span></button>
+        </div>
+        <details class="mh-ajustes"><summary>Atajos de Discord</summary>
+          <div class="small" style="margin:6px 0">Deben coincidir con los de Discord (Ajustes &gt; Atajos de teclado).</div>
+          <div class="rfila"><span class="k">Micrófono</span><input class="entrada" id="discord_mic" value="Ctrl/Cmd+Shift+M"></div>
+          <div class="rfila"><span class="k">Sonido</span><input class="entrada" id="discord_deafen" value="Ctrl/Cmd+Shift+D"></div>
+          <button class="ed" onclick="discordGuardarAtajos()">Guardar</button>
+        </details>
+      </div>
+      <div id="mando_spotify" class="mh-sec" style="display:none">
+        <div class="mh-disco">
+          <div class="mh-portada" id="mh_portada">&#9835;</div>
+          <div class="mh-track" id="mh_track">&mdash;</div>
+          <div class="small" id="mh_artist"></div>
+          <div class="media-progreso"><i id="mh_barra"></i></div>
+        </div>
+      </div>
+      <div id="mando_netflix" class="mh-sec" style="display:none">
+        <div class="mh-sub">Pon la película o serie en el ordenador y contrólala desde aquí.</div>
+      </div>
+    </div>
+    <div class="mh-controles" id="mh_controles"></div>
+  </div>
+
   <div id="v_proc" style="display:none">
     <input id="buscar" type="text" placeholder="Buscar programa (ej: steam, epic, chrome)" autocomplete="off" autocapitalize="off" spellcheck="false" oninput="pintar()">
     <div class="orden">
@@ -1539,6 +1819,22 @@ PAGE = """
   </div>
 
   <div id="v_ctrl" style="display:none">
+    <div id="tus_apps_caja">
+      <div class="titulo">Tus apps</div>
+      <div id="tus_apps" class="apps-iconos"></div>
+    </div>
+    <div class="tile" id="ahora_suena" style="display:none;margin-bottom:12px">
+      <div class="media-fila" onclick="ofrecerMandoApp(mediaAppIdActual || 'spotify', 'Ahora suena')">
+        <div class="media-portada" id="media_portada">&#9835;</div>
+        <div class="info"><div class="nom" id="media_track">&mdash;</div><div class="small" id="media_artist"></div></div>
+      </div>
+      <div class="media-progreso"><i id="media_barra"></i></div>
+      <div class="mh-trans">
+        <button class="mh-ic" onclick="mediaControl('previous')" aria-label="Anterior"><svg viewBox="0 0 24 24"><path d="M18 5v14l-9-7z" fill="currentColor"/><path d="M6 5v14" stroke="currentColor" stroke-width="2.4"/></svg></button>
+        <button class="mh-ic mh-play" id="media_play" onclick="mediaControl('toggle')" aria-label="Pausa"><svg viewBox="0 0 24 24"><path d="M7 5v14l11-7z" fill="currentColor"/></svg></button>
+        <button class="mh-ic" onclick="mediaControl('next')" aria-label="Siguiente"><svg viewBox="0 0 24 24"><path d="M6 5v14l9-7z" fill="currentColor"/><path d="M18 5v14" stroke="currentColor" stroke-width="2.4"/></svg></button>
+      </div>
+    </div>
     <div class="titulo">Volumen</div>
     <div id="vol_caja" style="display:none;margin-bottom:10px">
       <div class="rfila" style="border:none"><span class="k">Nivel</span><span class="v" id="vol_txt">..</span></div>
@@ -1653,6 +1949,14 @@ PAGE = """
       <div class="titulo">Pantalla y raton</div>
       <button class="ed" id="b_pant" onclick="togglePantalla()">Ver pantalla</button>
     </div>
+    <div class="rem-tools">
+      <label class="small" for="modo_remoto">Modo:</label>
+      <select class="entrada" id="modo_remoto" onchange="cambiarModoRemoto(this.value)">
+        <option value="escritorio">Escritorio completo</option><option value="ventana">Ventana de app</option>
+      </select>
+      <button class="ed" id="b_actualizar_ventanas" style="display:none" onclick="cargarVentanasRemotas()">Actualizar ventanas</button>
+    </div>
+    <div id="rem_ventanas"><div class="small">Elige una ventana abierta</div><div id="ventanas_lista" class="ventanas-lista"></div></div>
     <div id="pad"><div id="rem_stage"><img id="vim" alt=""><img id="vim2" alt=""></div><span id="pad_txt">Desliza para mover el raton. Toca para clic. Dos dedos: scroll. Pellizca para ampliar y arrastra la imagen ampliada.</span><button id="b_salir_completa" onclick="alternarPantallaCompleta()" aria-label="Salir de pantalla completa">×</button></div>
     <div class="rem-tools">
       <button class="ed" id="b_pantalla_completa" onclick="alternarPantallaCompleta()">Pantalla completa</button>
@@ -1885,6 +2189,11 @@ PAGE = """
   const T0 = Date.now();
   const S = {
     vol: 45, mute: false, bat: 78, cur: [0.5, 0.5], prog: null, descargas: {}, modificadores: {},
+    usos: { chrome: 7, spotify: 4, steam: 3, discord: 2 },
+    media: { disponible: true, app: 'Spotify', titulo: 'Night Drive', artista: 'Demo Waves',
+      album: 'Remote Sessions', portada: '', estado: 'playing', posicion: 93, duracion: 214 },
+    youtube: [{ id: 'UCAAAAAAAAAAAAAAAAAAAAAA', nombre: 'HocicoOS Demo' }],
+    discordAtajos: { micro: 'ctrl/cmd+shift+m', deafen: 'ctrl/cmd+shift+d' },
     clip: 'Texto copiado en el PC (demo)',
     procesos: [
       ['chrome.exe', 14, 3.2, 1850], ['Spotify.exe', 6, 0.8, 420], ['Discord.exe', 5, 0.6, 390],
@@ -1897,6 +2206,7 @@ PAGE = """
       ['Notepad.exe', 1, 0.0, 25], ['Photoshop.exe', 1, 1.8, 1240], ['Zoom.exe', 3, 0.9, 340]
     ].map(function (p) { return { nombre: p[0], n: p[1], cpu: p[2], ram: p[3], protegido: !!p[4] }; }),
     lanz: [['chrome', 'Chrome'], ['steam', 'Steam'], ['spotify', 'Spotify'], ['discord', 'Discord'],
+      ['youtube', 'YouTube'], ['netflix', 'Netflix'], ['whatsapp', 'WhatsApp'],
       ['explorer', 'Explorador'], ['calc', 'Calculadora'], ['obs', 'OBS Studio'], ['vscode', 'Visual Studio Code']]
       .map(function (l) { return { id: l[0], nombre: l[1] }; }),
     instalados: [['epic', 'Epic Games'], ['photoshop', 'Photoshop'], ['vlc', 'VLC'], ['word', 'Word'],
@@ -1953,7 +2263,7 @@ PAGE = """
   }
   function quitarTildes(t) { return t.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase(); }
 
-  function escritorio(anchoSolicitado, calidadSolicitada) {
+  function escritorio(anchoSolicitado, calidadSolicitada, ventanaSolicitada) {
     return new Promise(function (ok) {
       const w = 1280, h = 720, c = document.createElement('canvas');
       c.width = w; c.height = h;
@@ -1976,6 +2286,16 @@ PAGE = """
       x.fillStyle = '#ffd740'; x.fillText('Mueve el dedo por el recuadro: el raton se mueve.', 330, 350);
       x.fillStyle = 'rgba(10,10,16,0.95)'; x.fillRect(0, h - 48, w, 48);
       x.fillStyle = '#fff'; x.font = '16px sans-serif'; x.textAlign = 'right'; x.fillText(hora(0), w - 18, h - 18);
+      if (ventanaSolicitada) {
+        const ventana = String(ventanaSolicitada || '');
+        const appName = ({'101':'Chrome','102':'Spotify','103':'Discord','104':'WhatsApp'})[ventana] || 'Aplicación';
+        x.fillStyle = '#14141f'; x.fillRect(0,0,w,h);
+        x.fillStyle = '#282838'; x.fillRect(0,0,w,52);
+        x.fillStyle = '#fff'; x.font = 'bold 20px sans-serif'; x.textAlign = 'left'; x.fillText(appName + ' · ventana demo', 24, 34);
+        x.fillStyle = '#262636'; x.fillRect(22,70,w-44,h-100);
+        x.fillStyle = '#69f0ae'; x.font = 'bold 26px sans-serif'; x.fillText('Vista de una sola ventana', 44, 128);
+        x.fillStyle = '#ddd'; x.font = '18px sans-serif'; x.fillText('Toque = clic · arrastre = desplazamiento', 44, 170);
+      }
       const cx = S.cur[0] * w, cy = S.cur[1] * h;
       x.fillStyle = '#fff'; x.strokeStyle = '#000'; x.lineWidth = 1.5;
       x.beginPath(); x.moveTo(cx, cy); x.lineTo(cx, cy + 24); x.lineTo(cx + 7, cy + 18); x.lineTo(cx + 17, cy + 18); x.closePath();
@@ -2157,10 +2477,86 @@ PAGE = """
     },
     '/api/abrir_carpeta': function () { return { ok: true, msg: 'Demo: se abriría la carpeta en el PC' }; },
     '/api/info': function () {
-      return { version: '2.0 (modo demo)', equipo: 'Windows 11 Home (demo)', pc: 'PC-DEMO', ip: '192.168.1.50', tailscale: '100.64.0.7', python: '3.12', activo: Math.round(seg()) + 600, pin: true, macros: S.macros.length, carpeta: 'C:/Users/Demo/PanelPC_Archivos' };
+      return { version: '2.1 (modo demo)', equipo: 'Windows 11 Home (demo)', pc: 'PC-DEMO', ip: '192.168.1.50', tailscale: '100.64.0.7', python: '3.12', activo: Math.round(seg()) + 600, pin: true, macros: S.macros.length, carpeta: 'C:/Users/Demo/PanelPC_Archivos' };
     },
+    '/api/apps/usadas': function () {
+      return { ok: true, apps: Object.keys(S.usos).map(function (id) {
+        return { id: id, nombre: id.indexOf('steamgame:') === 0 ? 'Juego demo' : id[0].toUpperCase()+id.slice(1), veces: S.usos[id] };
+      }).sort(function (a,b) { return b.veces-a.veces; }) };
+    },
+    '/api/apps/usadas/registrar': function (b) {
+      S.usos[b.id] = (S.usos[b.id] || 0) + 1;
+      return { ok: true };
+    },
+    '/api/ventanas': function () {
+      return { ok: true, ventanas: [
+        { id:'101', app:'Chrome', nombre:'YouTube · Demo', icono:'' },
+        { id:'102', app:'Spotify', nombre:'Night Drive', icono:'' },
+        { id:'103', app:'Discord', nombre:'Amigos', icono:'' },
+        { id:'104', app:'WhatsApp', nombre:'Chats', icono:'' }
+      ] };
+    },
+    '/api/ventana/frente': function (b) { return { ok: true, msg:'Ventana demo al frente', id:b.id }; },
+    '/api/ventana/raton': function (b) {
+      if (b.accion === 'clic') { S.cur[0]=lim(b.x||0,0,1); S.cur[1]=lim(b.y||0,0,1); }
+      return { ok:true,msg:'Ventana demo: '+(b.accion||'hecho') };
+    },
+    '/api/media/ahora': function () {
+      S.media.posicion = S.media.estado === 'playing' ? Math.min(S.media.duracion, 30 + seg()) : S.media.posicion;
+      const svg='<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"><defs><linearGradient id="g"><stop stop-color="#6c3"/><stop offset="1" stop-color="#526"/></linearGradient></defs><rect width="160" height="160" fill="url(%23g)"/><text x="80" y="105" text-anchor="middle" font-size="72" fill="white">♪</text></svg>';
+      return Object.assign({}, S.media, { portada:'data:image/svg+xml,'+encodeURIComponent(svg) });
+    },
+    '/api/media/control': function (b) {
+      if (b.accion === 'toggle') S.media.estado = S.media.estado === 'playing' ? 'paused' : 'playing';
+      if (b.accion === 'next' || b.accion === 'previous') {
+        S.media.titulo = b.accion === 'next' ? 'Morning Light' : 'Last Train';
+        S.media.posicion = 0;
+      }
+      return { ok:true,msg:'Control multimedia simulado' };
+    },
+    '/api/youtube/canales': function (b, metodo) {
+      if (metodo === 'GET') return { ok:true, canales:S.youtube };
+      if (b.accion === 'borrar') { S.youtube=S.youtube.filter(function(c){return c.id!==b.id;}); return {ok:true}; }
+      const c={id:'UC'+('0000000000000000000000'+S.youtube.length).slice(-22),nombre:b.nombre||b.referencia||'Canal demo'};
+      if(!S.youtube.some(function(x){return x.id===c.id;}))S.youtube.unshift(c);
+      return {ok:true,canal:c,canales:S.youtube};
+    },
+    '/api/youtube/feed': function () {
+      const thumb='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#282044"/><text x="160" y="100" fill="white" text-anchor="middle" font-size="24">HocicoOS Demo</text></svg>');
+      return {ok:true,videos:[
+        {id:'dQw4w9WgXcQ',titulo:'Vídeo reciente de ejemplo',publicado:hora(12),miniatura:thumb},
+        {id:'M7lc1UVf-VE',titulo:'Noticias del canal demo',publicado:hora(68),miniatura:thumb},
+        {id:'jNQXAC9IVRw',titulo:'Otro vídeo de muestra',publicado:hora(130),miniatura:thumb}
+      ],cache_segundos:900};
+    },
+    '/api/youtube/buscar': function () {
+      const thumb = function (t, c) { return 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="' + c + '"/><text x="160" y="100" fill="white" text-anchor="middle" font-size="22">' + t + '</text></svg>'); };
+      return { ok: true, videos: [
+        { id: 'aaaaaaaaaaa', titulo: 'Receta fácil de pasta en 10 minutos', canal: 'Cocina Demo', duracion: '10:21', miniatura: thumb('Pasta', '#7a3b2e') },
+        { id: 'bbbbbbbbbbb', titulo: 'Los mejores goles de la semana', canal: 'Deportes Demo', duracion: '8:04', miniatura: thumb('Goles', '#1f5f3a') },
+        { id: 'ccccccccccc', titulo: 'Música para concentrarse · 1 hora', canal: 'Lo-fi Demo', duracion: '1:00:00', miniatura: thumb('Lo-fi', '#2b2a5a') },
+        { id: 'ddddddddddd', titulo: 'Cómo limpiar el polvo del PC', canal: 'Tecnología Demo', duracion: '12:47', miniatura: thumb('PC', '#24334d') }
+      ] };
+    },
+    '/api/youtube/recientes': function () { return { ok: true, videos: S.ytRecientes || [] }; },
+    '/api/youtube/abrir': function (b) {
+      S.ytRecientes = [{ id: b.id, titulo: b.titulo, canal: b.canal, duracion: b.duracion,
+                         miniatura: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#333"/></svg>') }]
+        .concat((S.ytRecientes || []).filter(function (x) { return x.id !== b.id; })).slice(0, 12); S.usos.youtube=(S.usos.youtube||0)+1; return {ok:true,msg:'El vídeo se abriría en el PC y pasaría a pantalla completa (demo)',id:b.id}; },
+    '/api/discord/atajos': function (b, metodo) {
+      if (metodo === 'GET') return {ok:true,atajos:S.discordAtajos};
+      S.discordAtajos={micro:b.micro||S.discordAtajos.micro,deafen:b.deafen||S.discordAtajos.deafen};
+      return {ok:true,atajos:S.discordAtajos};
+    },
+    '/api/discord/accion': function (b) { return {ok:true,msg:b.accion==='mic'?'Micrófono silenciado (demo)':'Ensordecer simulado'}; },
+    '/api/steam/juegos': function () {
+      const cover='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#24334d"/><text x="160" y="100" fill="white" text-anchor="middle" font-size="25">STEAM DEMO</text></svg>');
+      return {ok:true,juegos:[{id:'440',nombre:'Team Fortress 2 (demo)',portada:cover},{id:'730',nombre:'Counter-Strike 2 (demo)',portada:cover},{id:'570',nombre:'Dota 2 (demo)',portada:cover}]};
+    },
+    '/api/steam/abrir': function (b) { S.usos.steam=(S.usos.steam||0)+1; return {ok:true,msg:'El juego '+b.id+' se abriría en Steam (demo)'}; },
+    '/api/mando/tecla': function (b) { return {ok:true,msg:'Tecla '+b.accion+' simulada'}; },
     '/api/actualizacion': function () {
-      return { ok: true, disponible: true, version: '2.0 (demo)', url: 'https://github.com/taduk-sketch/panel-pc/releases/latest' };
+      return { ok: true, disponible: true, version: '2.2 (demo)', url: 'https://github.com/taduk-sketch/panel-pc/releases/latest' };
     },
     '/api/sesion': function () { return { ok: true, token: 'demo' }; },
     '/api/salir': function () { return { ok: true }; },
@@ -2193,7 +2589,7 @@ PAGE = """
       return { ok: true, msg: r };
     },
     '/api/registro': function () {
-      return { ok: true, items: [[2, 'ENTRADA', 'sesion iniciada (30 min)'], [9, 'PANTALLA', 'viendo la pantalla del PC'], [15, 'COMANDO', 'ping'], [40, 'ARCHIVO_SUBIDO', '1 archivo(s)'], [95, 'PIN_FALLIDO', 'intento 1 de 5'], [180, 'PANEL_INICIADO', 'version 2.0']]
+      return { ok: true, items: [[2, 'ENTRADA', 'sesion iniciada (30 min)'], [9, 'PANTALLA', 'viendo la pantalla del PC'], [15, 'COMANDO', 'ping'], [40, 'ARCHIVO_SUBIDO', '1 archivo(s)'], [95, 'PIN_FALLIDO', 'intento 1 de 5'], [180, 'PANEL_INICIADO', 'version 2.1']]
         .map(function (x) { return { fecha: fecha(x[0]), ip: x[1] === 'PANEL_INICIADO' ? '-' : '100.64.0.9', evento: x[1], detalle: x[2] }; }) };
     },
     '/api/pin_estado': function () { return { configurado: true, pide_codigo: true }; },
@@ -2227,7 +2623,8 @@ PAGE = """
     '/api/restaurar': function () { return { ok: true, msg: 'Accesos originales restaurados (demo)' }; },
     '/api/abrir': function (b) {
       const l = S.lanz.find(function (x) { return x.id === b.id; });
-      return { ok: true, msg: 'Abriendo ' + (l ? l.nombre : b.id) + ' (demo)' };
+      S.usos[b.id]=(S.usos[b.id]||0)+1;
+      return { ok: true, id:b.id, nombre:l ? l.nombre : b.id, msg: 'Abriendo ' + (l ? l.nombre : b.id) + ' (demo)' };
     }
   };
 
@@ -2238,7 +2635,7 @@ PAGE = """
     const metodo = ((o && o.method) || 'GET').toUpperCase();
     if (ruta === '/api/captura') {
       const u = new URL(url, location.href);
-      return escritorio(u.searchParams.get('w'), u.searchParams.get('q')).then(function (b) {
+      return escritorio(u.searchParams.get('w'), u.searchParams.get('q'), u.searchParams.get('ventana')).then(function (b) {
         return new Response(b, { status: 200, headers: { 'Content-Type': 'image/jpeg' } });
       });
     }
@@ -2511,7 +2908,7 @@ function mostrar(t, soloVisual) {
   });
   if (soloVisual) return;
   if (t === 'proc') cargarProcesos();
-  if (t === 'ctrl') { cargarLanzadores(); cargarComandos(); cargarVolumen(true); pintarUmbrales(); cargarMacros(); }
+  if (t === 'ctrl') { cargarLanzadores(); cargarAppsUsadas(); cargarMedia(); cargarComandos(); cargarVolumen(true); pintarUmbrales(); cargarMacros(); }
   if (t === 'rend') { cargarDetalle(); cargarResumen(); cargarHistorial(); }
   if (t === 'rem') {
     if (pantallaOn) iniciarFotos();
@@ -3833,7 +4230,7 @@ async function tecla(accion, veces) {
   }
 }
 
-async function abrir(id) {
+async function abrir(id, ofrecerMando) {
   try {
     const r = await fetch('/api/abrir', {
       method: 'POST',
@@ -3842,10 +4239,339 @@ async function abrir(id) {
     });
     const d = await r.json();
     aviso(d.msg);
+    if (d.ok) {
+      await cargarAppsUsadas();
+      if (ofrecerMando !== false) ofrecerMandoApp(id, d.nombre || id);
+    }
   } catch (e) {
     aviso('Error de conexion');
   }
 }
+
+let appMandoActual = '';
+let mandoNombreActual = '';
+let mediaAppIdActual = '';
+const APP_COLOR = { youtube:'#ff0033', spotify:'#1db954', discord:'#5865f2', whatsapp:'#25d366', steam:'#1b2838',
+                    netflix:'#e50914', chrome:'#4285f4', tidal:'#111', music:'#fa2d48', telegram:'#2aabee', obs:'#302e31',
+                    twitch:'#9146ff', firefox:'#ff7139', edge:'#0c59a4', explorador:'#f8b500', calculadora:'#666' };
+const MANDOS = ['youtube', 'netflix', 'discord', 'steam', 'spotify'];
+const VER_DIRECTO = ['whatsapp', 'telegram', 'tidal'];
+function claveApp(id, nombre) {
+  const t = (String(id || '') + ' ' + String(nombre || '')).toLowerCase();
+  if (t.indexOf('steamgame:') === 0) return 'steam';
+  for (const k in APP_COLOR) { if (t.indexOf(k) >= 0) return k; }
+  if (t.indexOf('whats') >= 0) return 'whatsapp';
+  if (t.indexOf('music') >= 0 || t.indexOf('música') >= 0) return 'music';
+  return String(id || '').toLowerCase();
+}
+function colorApp(clave, nombre) {
+  if (APP_COLOR[clave]) return APP_COLOR[clave];
+  let h = 0; const t = String(nombre || clave);
+  for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) % 360;
+  return 'hsl(' + h + ',55%,42%)';
+}
+function iconoApp(clave, nombre) {
+  const i = document.createElement('i');
+  i.style.background = colorApp(clave, nombre);
+  if (clave === 'steam') i.style.color = '#66c0f4';
+  i.textContent = (String(nombre || clave).trim()[0] || '?').toUpperCase();
+  return i;
+}
+const SVG = {
+  play: '<svg viewBox="0 0 24 24"><path d="M7 5v14l11-7z" fill="currentColor"/></svg>',
+  pausa: '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/></svg>',
+  ant: '<svg viewBox="0 0 24 24"><path d="M18 5v14l-9-7z" fill="currentColor"/><path d="M6 5v14" stroke="currentColor" stroke-width="2.4"/></svg>',
+  sig: '<svg viewBox="0 0 24 24"><path d="M6 5v14l9-7z" fill="currentColor"/><path d="M18 5v14" stroke="currentColor" stroke-width="2.4"/></svg>',
+  volmenos: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M16 12h5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  volmas: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M16 12h5M18.5 9.5v5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  silencio: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M16 9l5 6M21 9l-5 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  completa: '<svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round"/></svg>',
+  cc: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="3" stroke="currentColor" stroke-width="2" fill="none"/><path d="M10.5 10.2a2 2 0 1 0 0 3.6M16.5 10.2a2 2 0 1 0 0 3.6" stroke="currentColor" stroke-width="1.8" fill="none"/></svg>'
+};
+function botonIc(html, accion, etiqueta, principal) {
+  const b = document.createElement('button');
+  b.className = 'mh-ic' + (principal ? ' mh-play' : '');
+  b.innerHTML = html;
+  b.setAttribute('aria-label', etiqueta);
+  b.onclick = accion;
+  return b;
+}
+function botonTexto(texto, accion, etiqueta) {
+  const b = document.createElement('button');
+  b.className = 'mh-ic';
+  b.textContent = texto;
+  b.setAttribute('aria-label', etiqueta);
+  b.onclick = accion;
+  return b;
+}
+function filaControles(botones) {
+  const f = document.createElement('div');
+  f.className = 'mh-trans';
+  botones.forEach(function (b) { f.appendChild(b); });
+  return f;
+}
+function pintarControles(clave) {
+  const c = document.getElementById('mh_controles');
+  c.textContent = '';
+  const t = function (a) { return function () { mandoTecla(clave, a); }; };
+  if (clave === 'youtube') {
+    c.appendChild(filaControles([botonTexto('−10', t('back10'), '−10 s'), botonIc(SVG.play, t('pause'), 'Pausa', true),
+                                 botonTexto('+10', t('forward10'), '+10 s'), botonIc(SVG.sig, t('next'), 'Siguiente')]));
+    c.appendChild(filaControles([botonIc(SVG.volmenos, t('volume_down'), 'Volumen −'), botonIc(SVG.volmas, t('volume_up'), 'Volumen +'),
+                                 botonIc(SVG.cc, t('captions'), 'Subtítulos'), botonIc(SVG.completa, t('fullscreen'), 'Pantalla completa')]));
+  } else if (clave === 'netflix') {
+    c.appendChild(filaControles([botonTexto('−10', t('left'), '−10 s'), botonIc(SVG.play, t('play'), 'Pausa', true), botonTexto('+10', t('right'), '+10 s')]));
+    c.appendChild(filaControles([botonIc(SVG.volmenos, t('down'), 'Volumen −'), botonIc(SVG.volmas, t('up'), 'Volumen +'),
+                                 botonIc(SVG.silencio, t('mute'), 'Silencio'), botonIc(SVG.completa, t('fullscreen'), 'Pantalla completa')]));
+  } else if (clave === 'spotify' || clave === 'music') {
+    c.appendChild(filaControles([botonIc(SVG.ant, function () { mediaControl('previous'); }, 'Anterior'),
+                                 botonIc(SVG.play, function () { mediaControl('toggle'); }, 'Pausa', true),
+                                 botonIc(SVG.sig, function () { mediaControl('next'); }, 'Siguiente')]));
+  }
+}
+function ofrecerMandoApp(id, nombre) {
+  const clave = claveApp(id, nombre);
+  if (VER_DIRECTO.indexOf(clave) >= 0) { verVentanaApp(clave); return; }
+  if (MANDOS.indexOf(clave) < 0 && clave !== 'music') return;
+  appMandoActual = clave;
+  mandoNombreActual = nombre || id;
+  const hoja = document.getElementById('mando_hoja');
+  document.querySelectorAll('#mando_hoja .mh-sec').forEach(function (e) { e.style.display = 'none'; });
+  const sec = document.getElementById('mando_' + (clave === 'music' ? 'spotify' : clave));
+  if (sec) sec.style.display = 'block';
+  const logo = document.getElementById('mh_logo');
+  logo.textContent = '';
+  logo.appendChild(iconoApp(clave, nombre || id));
+  set('mando_titulo', { youtube: 'YouTube', netflix: 'Netflix', discord: 'Discord', steam: 'Steam', spotify: 'Spotify', music: 'Música' }[clave] || nombre || id);
+  document.getElementById('mh_ventana').style.display = (clave === 'steam') ? 'none' : '';
+  pintarControles(clave);
+  hoja.style.display = 'flex';
+  document.body.classList.add('con-mando');
+  if (clave === 'youtube') youtubeInicio();
+  if (clave === 'discord') discordCargarAtajos();
+  if (clave === 'steam') steamCargarJuegos();
+  if (clave === 'spotify' || clave === 'music') cargarMedia();
+}
+function mandoCerrar() {
+  document.getElementById('mando_hoja').style.display = 'none';
+  document.body.classList.remove('con-mando');
+  appMandoActual = '';
+}
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape' && document.getElementById('mando_hoja').style.display !== 'none') mandoCerrar();
+});
+
+async function cargarAppsUsadas() {
+  const cont = document.getElementById('tus_apps');
+  if (!cont) return;
+  try {
+    const r = await fetch('/api/apps/usadas');
+    const d = await r.json();
+    const apps = (d.apps || []).filter(function (a) { return String(a.id).indexOf('steamgame:') !== 0; }).slice(0, 10);
+    cont.textContent = '';
+    document.getElementById('tus_apps_caja').style.display = apps.length ? '' : 'none';
+    apps.forEach(function (a) {
+      const clave = claveApp(a.id, a.nombre);
+      const b = document.createElement('button');
+      b.className = 'app-ic';
+      b.appendChild(iconoApp(clave, a.nombre));
+      const n = document.createElement('span'); n.textContent = a.nombre; b.appendChild(n);
+      b.onclick = function () {
+        if (MANDOS.indexOf(clave) >= 0) { abrir(a.id, false); ofrecerMandoApp(a.id, a.nombre); }
+        else abrir(a.id);
+      };
+      cont.appendChild(b);
+    });
+  } catch (e) {}
+}
+
+function tiempoMedia(seg) {
+  seg = Math.max(0, Math.floor(Number(seg) || 0));
+  return Math.floor(seg / 60) + ':' + ('0' + (seg % 60)).slice(-2);
+}
+function ponerPortada(id, url) {
+  const caja = document.getElementById(id);
+  if (!caja) return;
+  if (url) {
+    let img = caja.querySelector('img');
+    if (!img) { caja.textContent = ''; img = document.createElement('img'); img.alt = ''; caja.appendChild(img); }
+    if (img.src !== url) img.src = url;
+  } else {
+    caja.textContent = '♫';
+  }
+}
+let mediaAppActual = '';
+async function cargarMedia() {
+  const hojaAbierta = appMandoActual === 'spotify' || appMandoActual === 'music';
+  if (tab !== 'ctrl' && !hojaAbierta) return;
+  try {
+    const r = await fetch('/api/media/ahora', { cache: 'no-store' });
+    const d = await r.json();
+    const caja = document.getElementById('ahora_suena');
+    if (!d.disponible) { caja.style.display = 'none'; set('mh_track', 'No suena nada'); set('mh_artist', ''); return; }
+    caja.style.display = 'block';
+    set('media_track', d.titulo || '—');
+    set('media_artist', [d.artista, d.album].filter(Boolean).join(' · '));
+    set('mh_track', d.titulo || '—');
+    set('mh_artist', [d.artista, d.album].filter(Boolean).join(' · '));
+    ponerPortada('media_portada', d.portada);
+    ponerPortada('mh_portada', d.portada);
+    const dur = Math.max(0, Number(d.duracion) || 0);
+    const pos = Math.min(dur || Infinity, Math.max(0, Number(d.posicion) || 0));
+    const pct = (dur ? (100 * pos / dur) : 0) + '%';
+    document.getElementById('media_barra').style.width = pct;
+    document.getElementById('mh_barra').style.width = pct;
+    const sonando = d.estado === 'playing';
+    document.getElementById('media_play').innerHTML = sonando ? SVG.pausa : SVG.play;
+    document.querySelectorAll('#mh_controles .mh-play').forEach(function (b) { if (hojaAbierta) b.innerHTML = sonando ? SVG.pausa : SVG.play; });
+    mediaAppActual = d.app || '';
+    const appMedia = String(mediaAppActual).toLowerCase();
+    mediaAppIdActual = appMedia.indexOf('spotify') >= 0 ? 'spotify' :
+      ((appMedia.indexOf('music') >= 0 || appMedia.indexOf('zune') >= 0) ? 'music' : 'spotify');
+  } catch (e) {
+    document.getElementById('ahora_suena').style.display = 'none';
+  }
+}
+async function mediaControl(accion) {
+  const d = await apiAuth('/api/media/control', { app: mediaAppActual, accion: accion });
+  if (d && d.ok === false && d.msg) aviso(d.msg);
+  setTimeout(cargarMedia, 350);
+}
+
+function pintarVideos(lista, vacio) {
+  const cont = document.getElementById('youtube_videos');
+  cont.textContent = '';
+  if (!lista.length) {
+    const p = document.createElement('div'); p.className = 'mh-sub';
+    ponerTextoIdioma(p, vacio); cont.appendChild(p); return;
+  }
+  lista.forEach(function (v) {
+    const b = document.createElement('button'); b.className = 'mh-video';
+    const mini = document.createElement('div'); mini.className = 'mini';
+    const img = document.createElement('img'); img.loading = 'lazy'; img.alt = '';
+    img.src = v.miniatura || ('https://i.ytimg.com/vi/' + v.id + '/mqdefault.jpg');
+    mini.appendChild(img);
+    if (v.duracion) { const du = document.createElement('span'); du.className = 'dur'; du.textContent = v.duracion; mini.appendChild(du); }
+    const t = document.createElement('b'); t.textContent = v.titulo || '';
+    const c = document.createElement('small'); c.textContent = v.canal || '';
+    b.appendChild(mini); b.appendChild(t); b.appendChild(c);
+    b.onclick = function () { youtubeAbrir(v); };
+    cont.appendChild(b);
+  });
+}
+async function youtubeInicio() {
+  const q = document.getElementById('yt_q');
+  if (q.value.trim()) return;
+  set('yt_sub', 'Vistos hace poco');
+  try {
+    const d = await (await fetch('/api/youtube/recientes')).json();
+    pintarVideos(d.videos || [], 'Busca un vídeo y tócalo para verlo en el ordenador.');
+  } catch (e) {}
+}
+async function youtubeBuscar(ev) {
+  if (ev) ev.preventDefault();
+  const q = document.getElementById('yt_q').value.trim();
+  if (!q) { youtubeInicio(); return; }
+  try { document.getElementById('yt_q').blur(); } catch (e) {}
+  set('yt_sub', 'Buscando…');
+  try {
+    const d = await (await fetch('/api/youtube/buscar?q=' + encodeURIComponent(q))).json();
+    set('yt_sub', d.ok ? 'Resultados' : (d.msg || 'No se pudo buscar'));
+    pintarVideos(d.videos || [], 'Sin resultados');
+  } catch (e) { set('yt_sub', 'No se pudo buscar'); }
+}
+async function youtubeAbrir(v) {
+  const d = await apiAuth('/api/youtube/abrir', { id: v.id, titulo: v.titulo || '', canal: v.canal || '', duracion: v.duracion || '' }, 15000);
+  if (d && d.msg) aviso(d.msg);
+  cargarAppsUsadas();
+}
+async function mandoTecla(appId, accion) {
+  const d = await apiAuth('/api/mando/tecla', { app: appId, accion: accion });
+  if (d && !d.ok) aviso(d.msg);
+}
+
+let discordAtajosRevision = 0;
+async function discordCargarAtajos() {
+  const revision = discordAtajosRevision;
+  try {
+    const d = await (await fetch('/api/discord/atajos')).json();
+    if (!d.ok || revision !== discordAtajosRevision) return;
+    const mic = document.getElementById('discord_mic'), deafen = document.getElementById('discord_deafen');
+    if (document.activeElement !== mic) mic.value = d.atajos.micro;
+    if (document.activeElement !== deafen) deafen.value = d.atajos.deafen;
+  } catch (e) {}
+}
+async function discordGuardarAtajos() {
+  discordAtajosRevision++;
+  const d = await apiAuth('/api/discord/atajos', {
+    micro: document.getElementById('discord_mic').value,
+    deafen: document.getElementById('discord_deafen').value
+  });
+  if (d && d.msg) aviso(d.msg);
+  else if (d && d.ok) {
+    document.getElementById('discord_mic').value = d.atajos.micro;
+    document.getElementById('discord_deafen').value = d.atajos.deafen;
+    aviso('Atajos guardados');
+  }
+}
+async function discordAccion(accion) {
+  const d = await apiAuth('/api/discord/accion', { accion: accion });
+  if (d && d.msg) aviso(d.msg);
+}
+
+async function steamCargarJuegos() {
+  const cont = document.getElementById('steam_juegos');
+  if (!cont) return;
+  cont.textContent = '';
+  try {
+    const d = await (await fetch('/api/steam/juegos')).json();
+    (d.juegos || []).forEach(function (j) {
+      const b = document.createElement('button'); b.className = 'mh-juego';
+      const img = document.createElement('img'); img.src = j.portada; img.alt = ''; img.loading = 'lazy';
+      const t = document.createElement('span'); t.textContent = j.nombre;
+      b.appendChild(img); b.appendChild(t);
+      b.onclick = function () { steamAbrirJuego(j.id, j.nombre); };
+      cont.appendChild(b);
+    });
+    if (!(d.juegos || []).length) ponerTextoIdioma(cont, 'No se encontraron juegos instalados');
+  } catch (e) {}
+}
+async function steamAbrirJuego(id, nombre) {
+  const d = await apiAuth('/api/steam/abrir', { id: id });
+  if (d && d.msg) aviso(d.msg);
+  if (d && d.ok) {
+    registrarUsoLocalDemo('steamgame:' + id, nombre);
+    aviso('Abriendo ' + nombre);
+  }
+  cargarAppsUsadas();
+}
+function registrarUsoLocalDemo(id, nombre) {
+  if (!window.PANEL_DEMO) return;
+  return fetch('/api/apps/usadas/registrar', { method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id:id,nombre:nombre}) });
+}
+
+async function verVentanaApp(appId) {
+  if (!appId) return;
+  mandoCerrar();
+  if (tab !== 'rem') mostrar('rem');
+  if (appId !== 'music') await abrir(appId, false);
+  modoVistaRemota = 'ventana';
+  document.getElementById('modo_remoto').value = 'ventana';
+  document.getElementById('rem_ventanas').classList.add('on');
+  document.getElementById('b_actualizar_ventanas').style.display = '';
+  await new Promise(function (ok) { setTimeout(ok, 700); });
+  await cargarVentanasRemotas();
+  const busqueda = { discord:/discord/i, whatsapp:/whats(app)?/i, spotify:/spotify/i, music:/music|zune/i,
+                     steam:/steam/i, youtube:/youtube/i, netflix:/netflix/i }[appId];
+  const nombre = String(mandoNombreActual || appId).toLowerCase();
+  const match = ventanasAbiertasClient.find(w => busqueda
+    ? busqueda.test((w.app || '') + ' ' + (w.nombre || ''))
+    : ((w.app || '') + ' ' + (w.nombre || '')).toLowerCase().includes(nombre));
+  if (!match) { aviso('Ventana abierta; elige su tarjeta en Remoto.'); return; }
+  return elegirVentanaRemota(match.id);
+}
+let ventanasAbiertasClient = [];
 
 let modoEditar = false;
 let instalados = [];
@@ -4261,6 +4987,15 @@ async function apiAuth(url, cuerpo, esperaMs) {
 }
 
 async function raton(a) {
+  if (modoVistaRemota === 'ventana' && ventanaRemotaId && ['izq','doble','der'].indexOf(a) >= 0) {
+    const accionVentana = a === 'izq' ? 'clic' : (a === 'der' ? 'derecho' : 'doble');
+    const d = await apiAuth('/api/ventana/raton', {
+      accion: accionVentana, id: ventanaRemotaId,
+      x: ultimoPuntoRemoto.x, y: ultimoPuntoRemoto.y
+    });
+    if (d && !d.ok) aviso(d.msg);
+    return d;
+  }
   const d = await apiAuth('/api/raton', { accion: a });
   if (d && !d.ok) aviso(d.msg);
   return d;
@@ -4348,6 +5083,9 @@ let scrollAcum = 0;
 let enviando = false;
 let zoomRemoto = 1, panRemotoX = 0, panRemotoY = 0;
 let gestoRemoto = null;
+let modoVistaRemota = 'escritorio';
+let ventanaRemotaId = '';
+let ultimoPuntoRemoto = { x: 0.5, y: 0.5 };
 
 function centro(ts) {
   let x = 0, y = 0;
@@ -4372,6 +5110,82 @@ function restablecerZoom() {
   zoomRemoto = 1; panRemotoX = 0; panRemotoY = 0;
   pintarZoomRemoto();
 }
+function cambiarModoRemoto(modo) {
+  if (modo === 'ventana' && arrastrando) {
+    raton('izq_up');
+    arrastrando = false;
+    document.getElementById('b_arr').className = 'btn peq';
+  }
+  modoVistaRemota = modo === 'ventana' ? 'ventana' : 'escritorio';
+  document.getElementById('rem_ventanas').classList.toggle('on', modoVistaRemota === 'ventana');
+  document.getElementById('b_actualizar_ventanas').style.display = modoVistaRemota === 'ventana' ? '' : 'none';
+  document.getElementById('b_arr').style.display = modoVistaRemota === 'ventana' ? 'none' : '';
+  restablecerZoom();
+  if (modoVistaRemota === 'ventana') {
+    if (pantallaOn) { pararVista(); botonPantalla(); }
+    cargarVentanasRemotas();
+  } else if (pantallaOn && tab === 'rem') {
+    iniciarFotos();
+  }
+}
+async function cargarVentanasRemotas() {
+  const cont = document.getElementById('ventanas_lista');
+  if (!cont) return;
+  cont.textContent = '';
+  try {
+    const r = await fetch('/api/ventanas', { cache: 'no-store' });
+    const d = await r.json();
+    const lista = d.ventanas || [];
+    ventanasAbiertasClient = lista;
+    if (!lista.length) {
+      const m = document.createElement('span');
+      m.className = 'small';
+      ponerTextoIdioma(m, 'No hay ventanas abiertas para mostrar');
+      cont.appendChild(m);
+      return;
+    }
+    lista.forEach(function (v) {
+      const b = document.createElement('button');
+      b.className = 'ventana-op' + (String(v.id) === String(ventanaRemotaId) ? ' on' : '');
+      b.setAttribute('data-window-id', String(v.id));
+      const nombre = document.createElement('span');
+      if (v.icono) {
+        const img = document.createElement('img'); img.src = v.icono; img.alt = '';
+        b.appendChild(img);
+      } else {
+        const i = document.createElement('span'); i.className = 'ventana-icono';
+        const appName = String(v.app || v.nombre || '?');
+        const iconos = { chrome:'🌐', edge:'🌐', safari:'🧭', firefox:'🦊',
+          spotify:'🎵', discord:'🎮', steam:'🎮', whatsapp:'💬', netflix:'🎬' };
+        const clave = Object.keys(iconos).find(function (k) { return appName.toLowerCase().indexOf(k) >= 0; });
+        i.textContent = clave ? iconos[clave] : appName.trim().slice(0, 1).toUpperCase();
+        b.appendChild(i);
+      }
+      nombre.className = 'ventana-texto';
+      const app = document.createElement('b'); app.textContent = v.app || 'App';
+      const title = document.createElement('small'); title.textContent = v.nombre || '';
+      nombre.appendChild(app); nombre.appendChild(title); b.appendChild(nombre);
+      b.onclick = function () { elegirVentanaRemota(v.id); };
+      cont.appendChild(b);
+    });
+  } catch (e) {
+    const m = document.createElement('span');
+    m.className = 'small';
+    ponerTextoIdioma(m, 'No se pudieron cargar las ventanas');
+    cont.appendChild(m);
+  }
+}
+async function elegirVentanaRemota(id) {
+  ventanaRemotaId = String(id);
+  const d = await apiAuth('/api/ventana/frente', { id: ventanaRemotaId });
+  if (!d || !d.ok) { if (d) aviso(d.msg); return; }
+  document.querySelectorAll('.ventana-op').forEach(function (b) {
+    b.classList.toggle('on', b.getAttribute('data-window-id') === ventanaRemotaId);
+  });
+  if (!pantallaOn) await togglePantalla();
+  else if (tab !== 'rem') mostrar('rem');
+  else iniciarFotos();
+}
 function coordenadaNormalizada(clientX, clientY) {
   const rect = pad.getBoundingClientRect();
   const ancho = pad.clientWidth, alto = pad.clientHeight;
@@ -4389,6 +5203,13 @@ function coordenadaNormalizada(clientX, clientY) {
 }
 async function ratonPos(clientX, clientY) {
   const p = coordenadaNormalizada(clientX, clientY);
+  if (modoVistaRemota === 'ventana' && ventanaRemotaId) {
+    const d = await apiAuth('/api/ventana/raton', {
+      accion: 'clic', id: ventanaRemotaId, x: p.x, y: p.y
+    });
+    if (d && !d.ok) aviso(d.msg);
+    return d;
+  }
   const d = await apiAuth('/api/raton', { accion: 'pos', x: p.x, y: p.y });
   if (d && d.ok) return raton('izq');
   if (d) aviso(d.msg);
@@ -4420,8 +5241,8 @@ pad.addEventListener('touchmove', e => {
   if (e.target.closest && e.target.closest('button')) return;
   e.preventDefault();
   if (!gestoRemoto) return;
-  const c = centro(e.touches);
-  if (e.touches.length >= 2 && gestoRemoto.tipo === 'pinza') {
+    const c = centro(e.touches);
+    if (e.touches.length >= 2 && gestoRemoto.tipo === 'pinza') {
     const dx = e.touches[0].clientX - e.touches[1].clientX;
     const dy = e.touches[0].clientY - e.touches[1].clientY;
     const distancia = Math.hypot(dx, dy);
@@ -4430,6 +5251,7 @@ pad.addEventListener('touchmove', e => {
     gestoRemoto.ultimoCentro = c;
     if (gestoRemoto.zoom === 1 && !gestoRemoto.desplazando && Math.abs(escala - 1) < 0.06) {
       scrollAcum += movY;
+      if (modoVistaRemota === 'ventana') ultimoPuntoRemoto = coordenadaNormalizada(c.x, c.y);
       if (Math.abs(movY) > 2) gestoRemoto.movido = true;
       return;
     }
@@ -4449,7 +5271,12 @@ pad.addEventListener('touchmove', e => {
       pintarZoomRemoto();
       if (Math.abs(c.x - gestoRemoto.inicioX) + Math.abs(c.y - gestoRemoto.inicioY) > 5) gestoRemoto.movido = true;
     } else {
-      acum.x += dx * 1.6; acum.y += dy * 1.6;
+      if (modoVistaRemota === 'ventana') {
+        scrollAcum += dy;
+        ultimoPuntoRemoto = coordenadaNormalizada(c.x, c.y);
+      } else {
+        acum.x += dx * 1.6; acum.y += dy * 1.6;
+      }
       if (Math.abs(c.x - gestoRemoto.inicioX) + Math.abs(c.y - gestoRemoto.inicioY) > 5) gestoRemoto.movido = true;
     }
   }
@@ -4492,8 +5319,15 @@ setInterval(async () => {
   acum.x -= dx; acum.y -= dy; scrollAcum -= sc * 14;
   enviando = true;
   try {
-    if (dx || dy) await apiAuth('/api/raton', { accion: 'mover', dx: dx, dy: dy }, 3000);
-    if (sc) await apiAuth('/api/raton', { accion: 'scroll', pasos: sc }, 3000);
+    if (modoVistaRemota === 'ventana' && ventanaRemotaId) {
+      if (sc) await apiAuth('/api/ventana/raton', {
+        accion: 'scroll', id: ventanaRemotaId, x: ultimoPuntoRemoto.x,
+        y: ultimoPuntoRemoto.y, pasos: sc
+      }, 3000);
+    } else {
+      if (dx || dy) await apiAuth('/api/raton', { accion: 'mover', dx: dx, dy: dy }, 3000);
+      if (sc) await apiAuth('/api/raton', { accion: 'scroll', pasos: sc }, 3000);
+    }
   } finally {
     enviando = false;
   }
@@ -4653,7 +5487,9 @@ function cargarFoto(i) {
   const generacion = capGeneracion;
   const el = capas[i];
   enCurso[i] = true;
-  const url = '/api/captura?w=' + capAncho + '&q=' + capCalidad + '&_=' + Date.now();
+  const fuenteVentana = (modoVistaRemota === 'ventana' && ventanaRemotaId)
+    ? '&ventana=' + encodeURIComponent(ventanaRemotaId) : '';
+  const url = '/api/captura?w=' + capAncho + '&q=' + capCalidad + fuenteVentana + '&_=' + Date.now();
   fetch(url, { headers: { 'X-Token': token }, cache: 'no-store' }).then(function (r) {
     if (r.status === 401) {
       const e = new Error('Sesion caducada');
@@ -4731,6 +5567,11 @@ async function togglePantalla() {
   if (pantallaOn) {
     pararVista();
     botonPantalla();
+    return;
+  }
+  if (modoVistaRemota === 'ventana' && !ventanaRemotaId) {
+    await cargarVentanasRemotas();
+    aviso('Elige primero una ventana de aplicación');
     return;
   }
   if (!(await asegurarToken())) return;
@@ -5709,6 +6550,7 @@ comprobarPin();
 load();
 bucle(load, 1500);
 bucle(cargarDetalle, 1500);
+bucle(cargarMedia, 3000);
 bucle(cargarProcesos, 3000);
 bucle(cargarResumen, 5000);
 bucle(cargarHistorial, 15000);
@@ -6992,7 +7834,11 @@ def macro_correr(pasos):
         try:
             t = p["tipo"]
             if t == "abrir":
-                abrir_programa(p["id"])
+                clave = p["id"]
+                if abrir_programa(clave):
+                    nombre = LANZADORES[clave][0] if clave in LANZADORES else \
+                        cargar_custom().get(clave, {}).get("nombre", clave)
+                    registrar_uso_app(clave, nombre)
             elif t == "cerrar":
                 cerrar_programa(p["nombre"])
             elif t == "volumen":
@@ -7190,7 +8036,7 @@ def abrir_carpeta():
     except Exception:
         return jsonify(ok=False, msg="No se pudo abrir la carpeta")
 
-VERSION_PANEL = "2.0"
+VERSION_PANEL = "2.1"
 ARCHIVO_VERSION_CACHE = os.path.join(DATOS_DIR, "version_check.json")
 
 def _leer_version_cache():
@@ -7280,6 +8126,648 @@ def info():
     return jsonify(version=VERSION_PANEL, equipo=r.get("equipo", ""), pc=socket.gethostname(), ip=ip_local(),
                    tailscale=ip_tailscale(), python=platform.python_version(), activo=activo,
                    pin=bool(pin_guardado()), macros=len(cargar_macros()), carpeta=ARCH_DIR)
+
+def cargar_canales_youtube():
+    try:
+        with open(ARCHIVO_YOUTUBE, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+def guardar_canales_youtube(canales):
+    temporal = ARCHIVO_YOUTUBE + ".tmp"
+    with open(temporal, "w", encoding="utf-8") as f:
+        json.dump(canales[:50], f, ensure_ascii=False, indent=1)
+    os.replace(temporal, ARCHIVO_YOUTUBE)
+
+def _youtube_get(url, limite=3_000_000):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (compatible; HocicoOS/2.0)",
+        "Accept": "application/atom+xml,text/html;q=0.9,*/*;q=0.5",
+    })
+    with urllib.request.urlopen(req, timeout=8) as r:
+        return r.read(limite)
+
+def resolver_canal_youtube(referencia):
+    """Acepta un channel ID, URL/handle o nombre público (búsqueda sin API key)."""
+    ref = str(referencia or "").strip()
+    if re.fullmatch(r"UC[A-Za-z0-9_-]{22}", ref):
+        return ref
+    ruta = ""
+    buscar = ""
+    if "://" in ref:
+        u = urlsplit(ref)
+        if (u.scheme != "https" or (u.hostname or "").lower() not in
+                ("youtube.com", "www.youtube.com", "m.youtube.com")):
+            return ""
+        ruta = u.path
+        qs = parse_qs(u.query)
+        cid = (qs.get("channel_id") or [""])[0]
+        if re.fullmatch(r"UC[A-Za-z0-9_-]{22}", cid):
+            return cid
+        m = re.match(r"^/channel/(UC[A-Za-z0-9_-]{22})(?:/|$)", ruta)
+        if m:
+            return m.group(1)
+        buscar = ruta.lstrip("/")
+    elif ref.startswith("@"):
+        buscar = ref
+    elif "/" in ref and ref.lower().startswith(("youtube.com/", "www.youtube.com/")):
+        buscar = ref.split("/", 1)[1]
+    else:
+        buscar = ref
+    if not buscar:
+        return ""
+    m = re.match(r"^channel/(UC[A-Za-z0-9_-]{22})(?:/|$)", buscar)
+    if m:
+        return m.group(1)
+    try:
+        if buscar.startswith(("@", "user/", "c/")):
+            url = "https://www.youtube.com/" + buscar.lstrip("/")
+        else:
+            url = "https://www.youtube.com/results?" + urlencode({"search_query": buscar})
+        html = _youtube_get(url, 2_500_000).decode("utf-8", "replace")
+        for patron in (
+            r'itemprop=["\']channelId["\'][^>]*content=["\'](UC[A-Za-z0-9_-]{22})["\']',
+            r'"externalId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"',
+            r'"channelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"',
+            r'"browseId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"',
+        ):
+            m = re.search(patron, html)
+            if m:
+                return m.group(1)
+    except Exception:
+        return ""
+    return ""
+
+def youtube_feed(channel_id):
+    with YOUTUBE_CACHE_LOCK:
+        ahora = time.time()
+        cache = YOUTUBE_CACHE.get(channel_id)
+        if cache and ahora - cache["t"] < 900:
+            return cache["items"]
+        url = "https://www.youtube.com/feeds/videos.xml?" + urlencode({"channel_id": channel_id})
+        raw = _youtube_get(url, 1_500_000)
+        root = ET.fromstring(raw)
+        atom = "{http://www.w3.org/2005/Atom}"
+        yt = "{http://www.youtube.com/xml/schemas/2015}"
+        items = []
+        for entry in root.findall(atom + "entry")[:10]:
+            vid = entry.findtext(yt + "videoId", default="")
+            titulo = entry.findtext(atom + "title", default="")
+            publicado = entry.findtext(atom + "published", default="")
+            if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+                items.append(dict(
+                    id=vid, titulo=titulo, publicado=publicado,
+                    miniatura="https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg",
+                    url="https://www.youtube.com/watch?v=" + vid,
+                ))
+        YOUTUBE_CACHE[channel_id] = {"t": ahora, "items": items}
+        return items
+
+def validar_atajo_discord(valor):
+    texto = re.sub(r"\s+", "", str(valor or "")).lower()
+    partes = texto.split("+")
+    if len(partes) < 2 or len(partes) > 4:
+        return ""
+    mods, teclas = partes[:-1], partes[-1]
+    permitidos = {"ctrl", "cmd", "ctrl/cmd", "shift", "alt"}
+    if any(m not in permitidos for m in mods) or len(set(mods)) != len(mods):
+        return ""
+    if not re.fullmatch(r"[a-z0-9]", teclas):
+        return ""
+    return "+".join(mods + [teclas])
+
+def cargar_atajos_discord():
+    defaults = {"micro": "ctrl/cmd+shift+m", "deafen": "ctrl/cmd+shift+d"}
+    try:
+        with open(ARCHIVO_DISCORD_ATAJOS, encoding="utf-8") as f:
+            data = json.load(f)
+        for k in defaults:
+            v = validar_atajo_discord(data.get(k))
+            if v:
+                defaults[k] = v
+    except Exception:
+        pass
+    return defaults
+
+def enviar_atajo_discord(atajo, sesion):
+    partes = validar_atajo_discord(atajo).split("+")
+    if len(partes) < 2:
+        return False
+    mods, tecla = partes[:-1], partes[-1]
+    mapeo = []
+    for m in mods:
+        if m == "ctrl/cmd":
+            mapeo.append("cmdwin" if ES_MAC else "ctrl")
+        elif m == "cmd":
+            mapeo.append("cmdwin" if ES_MAC else "ctrl")
+        elif m == "ctrl":
+            mapeo.append("ctrl")
+        else:
+            mapeo.append(m)
+    try:
+        for m in mapeo:
+            poner_modificador(m, True, sesion)
+        if len(tecla) == 1 and tecla.isalpha():
+            if ES_MAC:
+                mac_keys = {"a":0,"b":11,"c":8,"d":2,"e":14,"f":3,"g":5,"h":4,"i":34,
+                            "j":38,"k":40,"l":37,"m":46,"n":45,"o":31,"p":35,"q":12,
+                            "r":15,"s":1,"t":17,"u":32,"v":9,"w":13,"x":7,"y":16,"z":6}
+                pulsar_vk(mac_keys[tecla])
+            else:
+                pulsar_vk(ord(tecla.upper()))
+        else:
+            pulsar_vk({"space": TECLAS_VK["space"]}[tecla])
+        return True
+    except Exception:
+        return False
+    finally:
+        liberar_modificadores(sesion)
+
+def _steam_raices():
+    candidatos = []
+    if ES_MAC:
+        candidatos.append(os.path.expanduser("~/Library/Application Support/Steam"))
+    else:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+                root = winreg.QueryValueEx(key, "SteamPath")[0]
+                if root:
+                    candidatos.append(root)
+        except Exception:
+            pass
+        for base in (os.environ.get("ProgramFiles(x86)", ""), os.environ.get("ProgramFiles", ""),
+                     os.path.expanduser("~")):
+            if base:
+                candidatos.append(os.path.join(base, "Steam"))
+        exe = shutil.which("steam.exe") or shutil.which("steam")
+        if exe:
+            candidatos.append(os.path.dirname(exe))
+    raices, vistas = [], set()
+    for root in candidatos:
+        steamapps = os.path.join(root, "steamapps")
+        if os.path.isdir(steamapps) and os.path.normcase(steamapps) not in vistas:
+            vistas.add(os.path.normcase(steamapps)); raices.append(steamapps)
+        lib = os.path.join(steamapps, "libraryfolders.vdf")
+        try:
+            with open(lib, encoding="utf-8", errors="ignore") as f:
+                texto = f.read()
+            rutas = re.findall(r'"path"\s*"([^"]+)"', texto)
+            if not rutas:
+                rutas = re.findall(r'^\s*"\d+"\s*"([^"]+)"', texto, re.M)
+            for ruta in rutas:
+                ruta = ruta.replace("\\\\", "\\")
+                s = os.path.join(ruta, "steamapps")
+                if os.path.isdir(s) and os.path.normcase(s) not in vistas:
+                    vistas.add(os.path.normcase(s)); raices.append(s)
+        except Exception:
+            pass
+    return raices
+
+def juegos_steam():
+    juegos, vistos = [], set()
+    for steamapps in _steam_raices():
+        try:
+            manifests = [n for n in os.listdir(steamapps) if re.fullmatch(r"appmanifest_\d+\.acf", n, re.I)]
+        except Exception:
+            continue
+        for nombre in manifests:
+            try:
+                with open(os.path.join(steamapps, nombre), encoding="utf-8", errors="ignore") as f:
+                    texto = f.read(200_000)
+                ident = re.search(r'"appid"\s*"(\d+)"', texto)
+                titulo = re.search(r'"name"\s*"([^"]{1,160})"', texto)
+                if not ident or not titulo or ident.group(1) in vistos:
+                    continue
+                vistos.add(ident.group(1))
+                juegos.append(dict(id=ident.group(1), nombre=titulo.group(1),
+                                   portada="https://cdn.cloudflare.steamstatic.com/steam/apps/" +
+                                   ident.group(1) + "/header.jpg"))
+            except Exception:
+                continue
+    return sorted(juegos, key=lambda x: x["nombre"].casefold())
+
+def media_nowplaying_windows():
+    """Global media controls are optional: without winsdk the card stays hidden."""
+    try:
+        import asyncio
+        from winsdk.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
+        from winsdk.windows.storage.streams import DataReader
+    except Exception:
+        return dict(disponible=False)
+
+    async def leer():
+        try:
+            manager = await Manager.request_async()
+            sessions = list(manager.get_sessions() or [])
+            current = manager.get_current_session()
+            session = current or (sessions[0] if sessions else None)
+            if not session:
+                return dict(disponible=False)
+            props = await session.try_get_media_properties_async()
+            playback = session.get_playback_info()
+            timeline = session.get_timeline_properties()
+            portada = ""
+            thumb = getattr(props, "thumbnail", None)
+            if thumb:
+                try:
+                    stream = await thumb.open_read_async()
+                    size = min(int(stream.size), 2_000_000)
+                    reader = DataReader(stream.get_input_stream_at(0))
+                    await reader.load_async(size)
+                    data = bytearray(size)
+                    reader.read_bytes(data)
+                    portada = "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
+                except Exception:
+                    portada = ""
+            status = str(getattr(playback, "playback_status", "")).lower()
+            pos = getattr(timeline, "position", 0)
+            start = getattr(timeline, "start_time", 0)
+            end = getattr(timeline, "end_time", 0)
+            posicion = pos.total_seconds() if hasattr(pos, "total_seconds") else float(pos or 0)
+            inicio = start.total_seconds() if hasattr(start, "total_seconds") else float(start or 0)
+            fin = end.total_seconds() if hasattr(end, "total_seconds") else float(end or 0)
+            duracion = max(0, fin - inicio)
+            return dict(
+                disponible=bool(props.title or props.artist),
+                app=str(getattr(session, "source_app_user_model_id", "") or ""),
+                titulo=str(props.title or ""), artista=str(props.artist or ""),
+                album=str(props.album_title or ""), posicion=max(0, posicion),
+                duracion=max(0, duracion), estado="playing" if "playing" in status else "paused",
+                portada=portada,
+            )
+        except Exception:
+            return dict(disponible=False)
+    try:
+        return asyncio.run(leer())
+    except Exception:
+        return dict(disponible=False)
+
+def media_control_windows(accion):
+    try:
+        import asyncio
+        from winsdk.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
+    except Exception:
+        return False
+    async def ejecutar():
+        manager = await Manager.request_async()
+        session = manager.get_current_session()
+        if not session:
+            return False
+        acciones = {
+            "toggle": "try_toggle_play_pause_async",
+            "previous": "try_skip_previous_async",
+            "next": "try_skip_next_async",
+        }
+        metodo = getattr(session, acciones.get(accion, ""), None)
+        if not metodo:
+            return False
+        resultado = await metodo()
+        return bool(resultado)
+    try:
+        return bool(asyncio.run(ejecutar()))
+    except Exception:
+        return False
+
+@app.route("/api/media/ahora")
+def api_media_ahora():
+    if not token_valido():
+        return sin_token()
+    ahora = time.time()
+    if MEDIA_CACHE["data"] is not None and ahora - MEDIA_CACHE["t"] < 1:
+        return jsonify(MEDIA_CACHE["data"])
+    data = mac.media_nowplaying() if ES_MAC else media_nowplaying_windows()
+    if not isinstance(data, dict):
+        data = dict(disponible=False)
+    MEDIA_CACHE.update(t=ahora, data=data)
+    return jsonify(data)
+
+@app.route("/api/media/control", methods=["POST"])
+def api_media_control():
+    if not token_valido():
+        return sin_token()
+    d = request.get_json(silent=True) or {}
+    source = str(d.get("app", ""))
+    accion = str(d.get("accion", ""))
+    if accion not in ("toggle", "previous", "next"):
+        return jsonify(ok=False, msg="Accion multimedia no valida"), 400
+    ok = mac.media_control(source, accion) if ES_MAC else media_control_windows(accion)
+    MEDIA_CACHE["t"] = 0
+    return jsonify(ok=bool(ok), msg="Hecho" if ok else "No hay un reproductor compatible activo")
+
+def cargar_atajos_discord():
+    defaults = {"micro": "ctrl/cmd+shift+m", "deafen": "ctrl/cmd+shift+d"}
+    try:
+        with open(ARCHIVO_DISCORD_ATAJOS, encoding="utf-8") as f:
+            data = json.load(f)
+        for key in defaults:
+            actual = validar_atajo_discord(data.get(key))
+            if actual:
+                defaults[key] = actual
+    except Exception:
+        pass
+    return defaults
+
+def guardar_atajos_discord(data):
+    temporal = ARCHIVO_DISCORD_ATAJOS + ".tmp"
+    with open(temporal, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(temporal, ARCHIVO_DISCORD_ATAJOS)
+
+@app.route("/api/discord/atajos", methods=["GET", "POST"])
+def api_discord_atajos():
+    if not token_valido():
+        return sin_token()
+    if request.method == "GET":
+        return jsonify(ok=True, atajos=cargar_atajos_discord())
+    d = request.get_json(silent=True) or {}
+    mic = validar_atajo_discord(d.get("micro"))
+    deafen = validar_atajo_discord(d.get("deafen"))
+    if not mic or not deafen:
+        return jsonify(ok=False, msg="Usa modificadores y una letra o número."), 400
+    guardar_atajos_discord({"micro": mic, "deafen": deafen})
+    return jsonify(ok=True, atajos={"micro": mic, "deafen": deafen})
+
+@app.route("/api/discord/accion", methods=["POST"])
+def api_discord_accion():
+    if not token_valido():
+        return sin_token()
+    d = request.get_json(silent=True) or {}
+    accion = str(d.get("accion", ""))
+    if accion == "mic":
+        accion = "micro"
+    atajo = cargar_atajos_discord().get(accion)
+    if not atajo:
+        return jsonify(ok=False, msg="Accion de Discord no valida"), 400
+    if ES_MAC and not mac.accesibilidad_ok():
+        return jsonify(ok=False, msg="Falta el permiso de Accesibilidad en el Mac"), 403
+    # El atajo se manda a Discord, nunca a la app que este delante por casualidad.
+    try:
+        objetivo = next((w for w in ventanas_abiertas()
+                         if "discord" in (w.get("app", "") + " " + w.get("nombre", "")).lower()), None)
+    except Exception:
+        objetivo = None
+    if not objetivo or not ventana_frente(objetivo["id"]):
+        return jsonify(ok=False, msg="Abre primero Discord en el ordenador"), 409
+    time.sleep(0.15)
+    ok = enviar_atajo_discord(atajo, request.headers.get("X-Token", ""))
+    return jsonify(ok=bool(ok), msg="Atajo enviado a Discord" if ok else "No se pudo enviar el atajo")
+
+def pulsar_tecla_mando(tecla, shift=False):
+    mac_keys = {"space": 49, "left": 123, "right": 124, "up": 126, "down": 125,
+                "f": 3, "m": 46, "k": 40, "j": 38, "l": 37, "c": 8, "n": 45}
+    if tecla not in mac_keys and tecla not in ("space", "left", "right", "up", "down"):
+        return False
+    if ES_MAC:
+        flags = mac._q().kCGEventFlagMaskShift if shift else 0
+        mac.pulsar(mac_keys[tecla], flags)
+        return True
+    vk = {"space":0x20, "left":0x25, "right":0x27, "up":0x26, "down":0x28}.get(tecla)
+    if vk is None:
+        vk = ord(tecla.upper())
+    u = u32()
+    if shift:
+        u.keybd_event(0x10, 0, 0, 0)
+    u.keybd_event(vk, 0, 0, 0)
+    u.keybd_event(vk, 0, 2, 0)
+    if shift:
+        u.keybd_event(0x10, 0, 2, 0)
+    return True
+
+@app.route("/api/mando/tecla", methods=["POST"])
+def api_mando_tecla():
+    if not token_valido():
+        return sin_token()
+    d = request.get_json(silent=True) or {}
+    app_id, action = str(d.get("app", "")), str(d.get("accion", ""))
+    comandos = {
+        "youtube": {"pause": ("k", False), "back10": ("j", False), "forward10": ("l", False),
+                    "volume_up": ("up", False), "volume_down": ("down", False),
+                    "captions": ("c", False), "next": ("n", True), "fullscreen": ("f", False)},
+        "netflix": {"play": ("space", False), "up": ("up", False), "down": ("down", False),
+                    "left": ("left", False), "right": ("right", False),
+                    "fullscreen": ("f", False), "mute": ("m", False)},
+    }
+    if app_id not in comandos or action not in comandos[app_id]:
+        return jsonify(ok=False, msg="Tecla de mando no valida"), 400
+    if ES_MAC and not mac.accesibilidad_ok():
+        return jsonify(ok=False, msg="Falta el permiso de Accesibilidad en el Mac"), 403
+    try:
+        clave_app = "youtube" if app_id == "youtube" else "netflix"
+        patron = re.compile(clave_app, re.I)
+        objetivo = next((w for w in ventanas_abiertas()
+                         if patron.search((w.get("app", "") + " " + w.get("nombre", "")))), None)
+        if not objetivo or not ventana_frente(objetivo["id"]):
+            return jsonify(ok=False, msg="Abre primero la app en el ordenador"), 409
+        tecla, shift = comandos[app_id][action]
+        pulsar_tecla_mando(tecla, shift)
+        return jsonify(ok=True)
+    except Exception:
+        return jsonify(ok=False, msg="No se pudo enviar la tecla"), 500
+
+@app.route("/api/youtube/canales", methods=["GET", "POST", "DELETE"])
+def api_youtube_canales():
+    if not token_valido():
+        return sin_token()
+    canales = cargar_canales_youtube()
+    if request.method == "GET":
+        return jsonify(ok=True, canales=canales)
+    d = request.get_json(silent=True) or {}
+    if request.method == "DELETE":
+        ident = str(d.get("id", ""))
+        guardar_canales_youtube([c for c in canales if c.get("id") != ident])
+        YOUTUBE_CACHE.pop(ident, None)
+        return jsonify(ok=True)
+    if str(d.get("accion", "")) == "borrar":
+        ident = str(d.get("id", ""))
+        guardar_canales_youtube([c for c in canales if c.get("id") != ident])
+        YOUTUBE_CACHE.pop(ident, None)
+        return jsonify(ok=True)
+    ref = str(d.get("referencia", "")).strip()[:300]
+    nombre = str(d.get("nombre", "")).strip()[:100]
+    if not ref:
+        return jsonify(ok=False, msg="Escribe el nombre o enlace del canal"), 400
+    ident = resolver_canal_youtube(ref)
+    if not ident:
+        return jsonify(ok=False, msg="No se encontró el canal. Prueba con su enlace de YouTube."), 404
+    anterior = next((c for c in canales if c.get("id") == ident), None)
+    entrada = {"id": ident, "nombre": nombre or (anterior or {}).get("nombre") or ref}
+    canales = [c for c in canales if c.get("id") != ident]
+    canales.insert(0, entrada)
+    guardar_canales_youtube(canales)
+    return jsonify(ok=True, canal=entrada, canales=canales)
+
+@app.route("/api/youtube/feed")
+def api_youtube_feed():
+    if not token_valido():
+        return sin_token()
+    ident = str(request.args.get("id", ""))
+    if not re.fullmatch(r"UC[A-Za-z0-9_-]{22}", ident):
+        return jsonify(ok=False, msg="Canal no valido"), 400
+    if not any(c.get("id") == ident for c in cargar_canales_youtube()):
+        return jsonify(ok=False, msg="Añade primero este canal a favoritos"), 404
+    try:
+        return jsonify(ok=True, videos=youtube_feed(ident), cache_segundos=900)
+    except Exception:
+        return jsonify(ok=False, msg="No se pudieron cargar los vídeos")
+
+def abrir_video_youtube(video_id):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", str(video_id or "")):
+        return False
+    url = "https://www.youtube.com/watch?v=" + video_id
+    try:
+        ok = mac.abrir(url) if ES_MAC else bool(webbrowser.open(url, new=2))
+        if ok:
+            registrar_uso_app("youtube", "YouTube")
+            timer = threading.Timer(2.0, youtube_pantalla_completa)
+            timer.daemon = True
+            timer.start()
+        return bool(ok)
+    except Exception:
+        return False
+
+def youtube_pantalla_completa():
+    try:
+        ventana = next((w for w in ventanas_abiertas()
+                        if "youtube" in (w.get("nombre", "") + " " + w.get("app", "")).lower()), None)
+        if not ventana or not ventana_frente(ventana["id"]):
+            return
+        if not ES_MAC or mac.accesibilidad_ok():
+            pulsar_tecla_mando("f")
+    except Exception:
+        pass
+
+ARCHIVO_YT_RECIENTES = os.path.join(DATOS_DIR, "youtube_recientes.json")
+YT_BUSQUEDAS = {}
+
+def _yt_texto(x):
+    if isinstance(x, dict):
+        if "simpleText" in x:
+            return str(x["simpleText"])
+        return "".join(str(r.get("text", "")) for r in x.get("runs", []) if isinstance(r, dict))
+    return ""
+
+def youtube_buscar(q):
+    """Busqueda publica de YouTube (sin cuenta ni clave). Devuelve hasta 24 videos."""
+    q = str(q or "").strip()[:120]
+    if not q:
+        return []
+    ahora = time.time()
+    c = YT_BUSQUEDAS.get(q.lower())
+    if c and ahora - c[0] < 600:
+        return c[1]
+    html = _youtube_get("https://www.youtube.com/results?" + urlencode({"search_query": q, "hl": "es"}),
+                        3_000_000).decode("utf-8", "replace")
+    m = re.search(r"var ytInitialData\s*=\s*(\{.*?\});\s*</script>", html, re.S)
+    if not m:
+        return []
+    datos = json.loads(m.group(1))
+    videos, vistos = [], set()
+
+    def visitar(n):
+        if len(videos) >= 24:
+            return
+        if isinstance(n, dict):
+            v = n.get("videoRenderer")
+            if isinstance(v, dict):
+                vid = str(v.get("videoId", ""))
+                if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) and vid not in vistos:
+                    vistos.add(vid)
+                    videos.append(dict(id=vid, titulo=_yt_texto(v.get("title"))[:200],
+                                       canal=_yt_texto(v.get("ownerText") or v.get("longBylineText"))[:100],
+                                       duracion=_yt_texto(v.get("lengthText"))[:12],
+                                       miniatura="https://i.ytimg.com/vi/%s/mqdefault.jpg" % vid))
+                return
+            for x in n.values():
+                visitar(x)
+        elif isinstance(n, list):
+            for x in n:
+                visitar(x)
+
+    visitar(datos)
+    if len(YT_BUSQUEDAS) > 50:
+        YT_BUSQUEDAS.clear()
+    YT_BUSQUEDAS[q.lower()] = (ahora, videos)
+    return videos
+
+def youtube_recientes():
+    try:
+        with open(ARCHIVO_YT_RECIENTES, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, list) else []
+    except Exception:
+        return []
+
+def youtube_recordar(v):
+    lista = [x for x in youtube_recientes() if x.get("id") != v["id"]]
+    lista.insert(0, v)
+    try:
+        tmp = ARCHIVO_YT_RECIENTES + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(lista[:24], f, ensure_ascii=False)
+        os.replace(tmp, ARCHIVO_YT_RECIENTES)
+    except Exception:
+        pass
+
+@app.route("/api/youtube/buscar")
+def api_youtube_buscar():
+    if not token_valido():
+        return sin_token()
+    try:
+        return jsonify(ok=True, videos=youtube_buscar(request.args.get("q", "")))
+    except Exception:
+        return jsonify(ok=False, msg="No se pudo buscar en YouTube", videos=[])
+
+@app.route("/api/youtube/recientes")
+def api_youtube_recientes():
+    if not token_valido():
+        return sin_token()
+    return jsonify(ok=True, videos=youtube_recientes())
+
+@app.route("/api/youtube/abrir", methods=["POST"])
+def api_youtube_abrir():
+    if not token_valido():
+        return sin_token()
+    d = request.get_json(silent=True) or {}
+    ok = abrir_video_youtube(str(d.get("id", "")))
+    if ok:
+        vid = str(d.get("id", ""))
+        youtube_recordar(dict(id=vid, titulo=str(d.get("titulo", ""))[:200], canal=str(d.get("canal", ""))[:100],
+                              duracion=str(d.get("duracion", ""))[:12],
+                              miniatura="https://i.ytimg.com/vi/%s/mqdefault.jpg" % vid))
+    return jsonify(ok=ok, msg="Abriendo vídeo en el ordenador" if ok else "No se pudo abrir el vídeo")
+
+@app.route("/api/steam/juegos")
+def api_steam_juegos():
+    if not token_valido():
+        return sin_token()
+    return jsonify(ok=True, juegos=juegos_steam())
+
+@app.route("/api/steam/abrir", methods=["POST"])
+def api_steam_abrir():
+    if not token_valido():
+        return sin_token()
+    d = request.get_json(silent=True) or {}
+    ident = str(d.get("id", ""))
+    if not re.fullmatch(r"\d{1,12}", ident) or not any(g["id"] == ident for g in juegos_steam()):
+        return jsonify(ok=False, msg="Ese juego no aparece instalado"), 404
+    try:
+        if ES_MAC:
+            ok = mac.abrir("steam://rungameid/" + ident)
+        elif os.name == "nt":
+            os.startfile("steam://rungameid/" + ident)
+            ok = True
+        else:
+            ok = bool(webbrowser.open("steam://rungameid/" + ident))
+        if ok:
+            registrar_uso_app("steam", "Steam")
+            juego = next((g for g in juegos_steam() if g["id"] == ident), None)
+            registrar_uso_app("steamgame:" + ident, juego["nombre"] if juego else "Steam")
+        return jsonify(ok=bool(ok), msg="Abriendo el juego en Steam" if ok else "No se pudo abrir el juego")
+    except Exception:
+        return jsonify(ok=False, msg="No se pudo abrir el juego")
 
 @app.route("/api/actualizacion")
 def api_actualizacion():
@@ -7439,26 +8927,33 @@ def teclado_ctl():
     except Exception as e:
         return jsonify(ok=False, msg="No se pudo: " + str(e)), 500
 
-def _fotograma_jpeg(ancho, calidad):
-    """Un fotograma de la pantalla en JPEG (bytes), con el cursor dibujado."""
-    img = None
-    if ES_MAC:
-        try:
-            img = mac.capturar_pantalla()
-        except Exception:
-            img = None
-    if img is None:
-        img = ImageGrab.grab()              # Windows (o Mac sin Quartz)
+def _fotograma_jpeg(ancho, calidad, window_id=None):
+    """Un fotograma JPEG de la pantalla o de una ventana elegida."""
+    detalle_ventana = None
+    if window_id:
+        img, detalle_ventana = capturar_ventana(window_id)
+        if img is None:
+            raise RuntimeError("No se pudo capturar esa ventana")
+    else:
+        img = None
+        if ES_MAC:
+            try:
+                img = mac.capturar_pantalla()
+            except Exception:
+                img = None
+        if img is None:
+            img = ImageGrab.grab()              # Windows (o Mac sin Quartz)
     ancho0 = img.width or 1
     if ancho0 > ancho:
         alto = max(1, int(img.height * ancho / ancho0))
         img = img.resize((ancho, alto), Image.BILINEAR)
     if img.mode != "RGB":
         img = img.convert("RGB")
-    try:
-        dibujar_cursor(img, img.width / float(ancho0), pos_cursor(ancho0))
-    except Exception:
-        pass
+    if not detalle_ventana:
+        try:
+            dibujar_cursor(img, img.width / float(ancho0), pos_cursor(ancho0))
+        except Exception:
+            pass
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=calidad, subsampling=2, optimize=False)
     return buf.getvalue()
@@ -7477,13 +8972,75 @@ def captura():
             calidad = int(request.args.get("q") or 52)
         except (TypeError, ValueError):
             ancho, calidad = 760, 52
+        window_id = str(request.args.get("ventana") or "").strip()
+        if window_id and not re.fullmatch(r"[0-9]{1,20}", window_id):
+            return jsonify(ok=False, msg="Ventana no valida"), 400
         ancho = max(480, min(1400, ancho))
         calidad = max(35, min(80, calidad))
-        r = Response(_fotograma_jpeg(ancho, calidad), mimetype="image/jpeg")
+        r = Response(_fotograma_jpeg(ancho, calidad, window_id), mimetype="image/jpeg")
         r.headers["Cache-Control"] = "no-store"
         return r
     except Exception:
         return jsonify(ok=False, msg="No se pudo capturar la pantalla"), 500
+
+@app.route("/api/ventanas")
+def api_ventanas():
+    if not token_valido():
+        return sin_token()
+    return jsonify(ok=True, ventanas=ventanas_abiertas())
+
+@app.route("/api/ventana/frente", methods=["POST"])
+def api_ventana_frente():
+    if not token_valido():
+        return sin_token()
+    d = request.get_json(silent=True) or {}
+    ident = str(d.get("id", ""))
+    if not re.fullmatch(r"[0-9]{1,20}", ident) or not ventana_info(ident):
+        return jsonify(ok=False, msg="Ventana ya no disponible"), 404
+    ok = ventana_frente(ident)
+    return jsonify(ok=bool(ok), msg="Ventana al frente" if ok else "No se pudo activar la ventana")
+
+@app.route("/api/ventana/raton", methods=["POST"])
+def api_ventana_raton():
+    if not token_valido():
+        return sin_token()
+    if ES_MAC and not mac.accesibilidad_ok():
+        return jsonify(ok=False, msg="Falta el permiso de Accesibilidad en el Mac"), 403
+    d = request.get_json(silent=True) or {}
+    ident, accion = str(d.get("id", "")), str(d.get("accion", ""))
+    info = ventana_info(ident) if re.fullmatch(r"[0-9]{1,20}", ident) else None
+    if not info or accion not in ("clic", "doble", "derecho", "scroll"):
+        return jsonify(ok=False, msg="Accion o ventana no valida"), 400
+    try:
+        if not ventana_frente(ident):
+            return jsonify(ok=False, msg="No se pudo traer la ventana al frente"), 409
+        x = max(0.0, min(1.0, float(d.get("x", 0.5))))
+        y = max(0.0, min(1.0, float(d.get("y", 0.5))))
+        px = int(info["left"] + x * max(1, info["width"] - 1))
+        py = int(info["top"] + y * max(1, info["height"] - 1))
+        if ES_MAC:
+            mac.raton_pos_pixel(px, py)
+            if accion == "scroll":
+                mac.raton_scroll(max(-20, min(20, int(d.get("pasos", 0)))))
+            else:
+                mac.raton_clic("der" if accion == "derecho" else "izq",
+                               2 if accion == "doble" else 1)
+        else:
+            u = u32()
+            u.SetCursorPos(px, py)
+            if accion == "scroll":
+                u.mouse_event(0x0800, 0, 0, max(-20, min(20, int(d.get("pasos", 0)))) * 120, 0)
+            else:
+                flags = (0x0008, 0x0010) if accion == "derecho" else (0x0002, 0x0004)
+                veces = 2 if accion == "doble" else 1
+                for _ in range(veces):
+                    u.mouse_event(flags[0], 0, 0, 0, 0)
+                    u.mouse_event(flags[1], 0, 0, 0, 0)
+                    if veces > 1:
+                        time.sleep(0.05)
+        return jsonify(ok=True)
+    except Exception:
+        return jsonify(ok=False, msg="No se pudo controlar esa ventana"), 500
 
 @app.route("/api/comandos")
 def comandos():
@@ -7660,10 +9217,24 @@ def pin_cambiar():
 @app.route("/api/lanzadores")
 def lanzadores():
     ocultos = cargar_ocultos()
-    lista = [dict(id=k, nombre=v[0], custom=False) for k, v in LANZADORES.items() if k not in ocultos]
+    usos = cargar_uso_apps()
+    def veces_usada(k):
+        item = usos.get(k)
+        try:
+            return max(0, int(item.get("veces", 0))) if isinstance(item, dict) else 0
+        except (TypeError, ValueError):
+            return 0
+    lista = [dict(id=k, nombre=v[0], custom=False, usos=veces_usada(k))
+             for k, v in LANZADORES.items() if k not in ocultos]
     for k, v in cargar_custom().items():
-        lista.append(dict(id=k, nombre=v.get("nombre", "?"), custom=True))
+        lista.append(dict(id=k, nombre=v.get("nombre", "?"), custom=True, usos=veces_usada(k)))
     return jsonify(lista)
+
+@app.route("/api/apps/usadas")
+def api_apps_usadas():
+    if not token_valido():
+        return sin_token()
+    return jsonify(ok=True, apps=apps_mas_usadas())
 
 @app.route("/api/instalados")
 def instalados():
@@ -7737,8 +9308,9 @@ def abrir():
     try:
         if not abrir_destino(destino):
             raise OSError("open")
+        veces = registrar_uso_app(clave, nombre)
         registrar("ABRIR_PROGRAMA", nombre)
-        return jsonify(ok=True, msg="Abriendo " + nombre)
+        return jsonify(ok=True, id=clave, nombre=nombre, usos=veces, msg="Abriendo " + nombre)
     except Exception:
         return jsonify(ok=False, msg="No se pudo abrir " + nombre + " (esta instalado?)")
 

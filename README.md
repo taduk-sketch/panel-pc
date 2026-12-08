@@ -10,6 +10,7 @@ Monitoriza y controla tu **PC con Windows o tu Mac desde el móvil (Android o iP
 - **Procesos**: lista con buscador y colores por consumo; cerrar procesos con PIN.
 - **Control**: volumen real, música, abrir programas, bloquear/suspender/reiniciar/apagar (con PIN y cuenta atrás), **apagado programado**, botones propios (secuencias de acciones).
 - **Remoto**: ver la pantalla, ratón, teclado, atajos.
+- **Modo mando**: pantallas grandes para manejar las apps sin mirar el ordenador. **YouTube** con buscador (tocas un vídeo y se pone en el PC a pantalla completa), **Netflix**, **Spotify** (lo que suena, con portada), **Discord** (micrófono y sonido), **Steam** (tus juegos con portada) y **vista de app** para ver solo la ventana de WhatsApp, Tidal o cualquier programa. Arriba salen *Tus apps*, las que más usas.
 - **Herramientas**: portapapeles compartido y transferencia de archivos móvil ⇄ PC. Arrastra archivos sobre el panel (o pégalos con Ctrl/Cmd+V) para mandarlos al PC.
 - **Refrigeración**: control de ventiladores, **Turbo enfriar** y guardián térmico. En Mac, activa una vez el control desde *HocicoOS → Más opciones → Activar control de ventiladores*. En Windows usa LibreHardwareMonitor y el modo de energía del sistema.
 - **Modo demo**: prueba la app con datos inventados, sin tocar ningún PC (también sin conexión desde el móvil).
