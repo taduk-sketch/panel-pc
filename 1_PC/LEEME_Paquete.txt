@@ -38,6 +38,13 @@ LO QUE PUEDES HACER
 - Refrigeración y Turbo enfriar: controla los ventiladores y baja el consumo.
   En Windows abre LibreHardwareMonitor como administrador y usa el modo de
   energía del sistema. En Mac se activa una vez desde HocicoOS > Más opciones.
+- Iluminación RGB: color, brillo, efectos y perfiles para las luces del PC,
+  apagarlas o hacer que sigan la temperatura de la CPU. Por voz: «pon las
+  luces en rojo», «apaga las luces», «luces arcoíris» o «luces según la
+  temperatura». Necesita OpenRGB (openrgb.org) abierto: en OpenRGB 1.0 el
+  servidor ya va encendido (Settings > Server, 127.0.0.1:6742); en versiones
+  anteriores, pestaña SDK Server > Start Server. Mejor si OpenRGB arranca con
+  Windows (Settings > Start at Login).
 - Arrastra archivos sobre el panel (o pégalos con Ctrl+V) para mandarlos al PC.
 - En Mac se muestran batería, temperatura y vatios cuando el equipo los expone.
 

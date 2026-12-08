@@ -13,6 +13,7 @@ Monitoriza y controla tu **PC con Windows o tu Mac desde el móvil (Android o iP
 - **Modo mando**: pantallas grandes para manejar las apps sin mirar el ordenador. **YouTube** con buscador (tocas un vídeo y se pone en el PC a pantalla completa), **Netflix**, **Spotify** (lo que suena, con portada), **Discord** (micrófono y sonido), **Steam** (tus juegos con portada) y **vista de app** para ver solo la ventana de WhatsApp, Tidal o cualquier programa. Arriba salen *Tus apps*, las que más usas.
 - **Herramientas**: portapapeles compartido y transferencia de archivos móvil ⇄ PC. Arrastra archivos sobre el panel (o pégalos con Ctrl/Cmd+V) para mandarlos al PC.
 - **Refrigeración**: control de ventiladores, **Turbo enfriar** y guardián térmico. En Mac, activa una vez el control desde *HocicoOS → Más opciones → Activar control de ventiladores*. En Windows usa LibreHardwareMonitor y el modo de energía del sistema.
+- **Iluminación RGB**: color, brillo, efectos y perfiles de OpenRGB para las luces del PC; apágalas o haz que sigan la temperatura de la CPU. Por voz: "pon las luces en rojo", "apaga las luces", "luces arcoíris" o "luces según la temperatura".
 - **Modo demo**: prueba la app con datos inventados, sin tocar ningún PC (también sin conexión desde el móvil).
 - **Voz**: "sube el volumen", "abre Steam", "apaga el PC en 30 minutos"… Las acciones peligrosas piden confirmación y PIN.
 - **Seguridad**: PIN cifrado, bloqueo tras 5 fallos, **pantalla de bloqueo con PIN** (bloqueo automático configurable), **huella dactilar** en el móvil (con el PIN como respaldo), todas las rutas exigen sesión, **código de emparejamiento** para crear el primer PIN, el servidor rechaza conexiones que no vengan de este PC, Tailscale o la red local, y **registro de actividad**.
@@ -121,12 +122,13 @@ Este programa **controla tu ordenador** (ratón, teclado, apagado, archivos, pan
 
 - En el ordenador, Windows o macOS; en el móvil, Android o iPhone (este último instalándolo con Xcode).
 - Temperatura/vatios de CPU requieren [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (opcional). GPU: NVIDIA (`nvidia-smi`).
+- La iluminación RGB necesita [OpenRGB](https://openrgb.org) abierto: en OpenRGB 1.0 el servidor ya va encendido (*Settings > Server*, 127.0.0.1:6742); en versiones anteriores, pestaña *SDK Server > Start Server*. Mejor si OpenRGB arranca con Windows (*Settings > Start at Login*).
 - La interfaz está disponible en diez idiomas (incluido el rumano); los comandos y el reconocimiento de voz siguen funcionando en español.
 - Aún no está en Google Play ni en el App Store.
 
 ## English (short)
 
-HocicoOS lets you monitor and control a Windows PC or a Mac from an Android phone or an iPhone over a private Tailscale connection: stats, processes, volume, scheduled shutdown, remote mouse/keyboard, file transfer and clipboard. The interface supports Spanish, Lithuanian, English, Chinese, Polish, Ukrainian, Turkish, German, French and Romanian; voice commands remain in Spanish. It also includes a desktop panel window, fan control with Turbo cool, drag-and-drop file transfer and a demo mode. Run `PanelPC_Instalador.exe` on Windows or open `PanelPC_Mac.dmg` on a Mac, install the APK on Android (or build `2_Movil/Swift` with Xcode for iPhone), enter the PC's Tailscale address. **It controls your computer: use a strong PIN and never expose port 5000 to the Internet.**
+HocicoOS lets you monitor and control a Windows PC or a Mac from an Android phone or an iPhone over a private Tailscale connection: stats, processes, volume, scheduled shutdown, remote mouse/keyboard, file transfer and clipboard. The interface supports Spanish, Lithuanian, English, Chinese, Polish, Ukrainian, Turkish, German, French and Romanian; voice commands remain in Spanish. It also includes a desktop panel window, fan control with Turbo cool, RGB lighting control through OpenRGB, drag-and-drop file transfer and a demo mode. Run `PanelPC_Instalador.exe` on Windows or open `PanelPC_Mac.dmg` on a Mac, install the APK on Android (or build `2_Movil/Swift` with Xcode for iPhone), enter the PC's Tailscale address. **It controls your computer: use a strong PIN and never expose port 5000 to the Internet.**
 
 ## Licencia
 

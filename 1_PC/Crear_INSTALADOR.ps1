@@ -8,7 +8,7 @@ Set-Location $aqui
 Write-Host ""
 Write-Host "=== PANEL PC: crear el instalador de un solo archivo ===" -ForegroundColor Green
 
-foreach ($f in @("app.py", "idiomas.py", "refrigeracion.py", "lanzador.py", "comun.py", "instalador.py", "PanelPC.ico", "LEEME_Paquete.txt")) {
+foreach ($f in @("app.py", "idiomas.py", "refrigeracion.py", "rgb.py", "lanzador.py", "comun.py", "instalador.py", "PanelPC.ico", "LEEME_Paquete.txt")) {
     if (-not (Test-Path (Join-Path $aqui $f))) {
         Write-Host ("Falta " + $f + " junto a este archivo.") -ForegroundColor Red
         exit 1
@@ -26,7 +26,7 @@ if ($LASTEXITCODE -ne 0) { Write-Host "No se pudieron instalar las herramientas.
 
 Write-Host ""
 Write-Host "2/4 Compilando PanelPC.exe (el panel)..." -ForegroundColor Green
-& py -m PyInstaller --noconfirm --clean --onefile --noconsole --name PanelPC --icon PanelPC.ico --collect-submodules pycaw --collect-submodules comtypes --hidden-import segno --hidden-import idiomas --hidden-import refrigeracion lanzador.py
+& py -m PyInstaller --noconfirm --clean --onefile --noconsole --name PanelPC --icon PanelPC.ico --collect-submodules pycaw --collect-submodules comtypes --hidden-import segno --hidden-import idiomas --hidden-import refrigeracion --hidden-import rgb lanzador.py
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist\PanelPC.exe")) {
     Write-Host "Error al compilar PanelPC.exe. Copia lo que sale arriba en rojo." -ForegroundColor Red
     exit 1

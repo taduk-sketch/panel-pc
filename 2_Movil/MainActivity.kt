@@ -10,6 +10,9 @@ import android.graphics.Bitmap
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.widget.Toast
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -103,6 +106,36 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
+    private fun escanearQR(volverObligatorio: Boolean) {
+        try {
+            val opciones = GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .build()
+            val escaner = GmsBarcodeScanning.getClient(this, opciones)
+            escaner.startScan()
+                .addOnSuccessListener { codigo ->
+                    val texto = codigo.rawValue ?: ""
+                    val datos = try { Uri.parse(texto) } catch (e: Exception) { null }
+                    if (datos != null && datos.scheme?.lowercase() == "hocicoos") {
+                        vincular(datos)
+                    } else {
+                        Toast.makeText(this, "Ese codigo QR no es de HocicoOS", Toast.LENGTH_LONG).show()
+                        if (volverObligatorio) pedirDirecciones(true)
+                    }
+                }
+                .addOnCanceledListener {
+                    if (volverObligatorio) pedirDirecciones(true)
+                }
+                .addOnFailureListener {
+                    Toast.makeText(this, "No se pudo abrir el escaner de QR", Toast.LENGTH_LONG).show()
+                    if (volverObligatorio) pedirDirecciones(true)
+                }
+        } catch (e: Exception) {
+            Toast.makeText(this, "No se pudo abrir el escaner de QR", Toast.LENGTH_LONG).show()
+            if (volverObligatorio) pedirDirecciones(true)
+        }
+    }
+
     private fun rellenarCodigoQR() {
         if (codigoQR.isEmpty()) return
         val c = codigoQR
@@ -136,14 +169,22 @@ class MainActivity : AppCompatActivity() {
         caja.addView(c2)
         val constructor = AlertDialog.Builder(this)
             .setTitle("Conectar con tu PC")
-            .setMessage("Lo mas facil: abre la camara del movil y apunta al codigo QR que muestra HocicoOS en tu ordenador.\n\nO escribe aqui la direccion del PC (con Tailscale empieza por 100; el puerto 5000 se pone solo).")
+            .setMessage("Lo mas facil: pulsa \"Escanear QR\" y apunta al codigo que muestra HocicoOS en tu ordenador.\n\nO escribe aqui la direccion del PC (con Tailscale empieza por 100; el puerto 5000 se pone solo).")
             .setView(caja)
             .setPositiveButton("Guardar", null)
+            .setNegativeButton("Escanear QR", null)
             .setCancelable(!obligatorio)
-        if (!obligatorio) constructor.setNegativeButton("Cancelar", null)
-        constructor.setNeutralButton("Ver modo demo") { _, _ -> entrarDemo() }
+        if (obligatorio) {
+            constructor.setNeutralButton("Ver modo demo") { _, _ -> entrarDemo() }
+        } else {
+            constructor.setNeutralButton("Cancelar", null)
+        }
         val dialogo = constructor.create()
         dialogo.show()
+        dialogo.getButton(DialogInterface.BUTTON_NEGATIVE).setOnClickListener {
+            dialogo.dismiss()
+            escanearQR(obligatorio)
+        }
         dialogo.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
             val a = normalizar(c1.text.toString())
             val t2 = c2.text.toString().trim()
@@ -180,7 +221,10 @@ class MainActivity : AppCompatActivity() {
         val html = "<html><body style='background:#0b0b12;color:#fff;font-family:sans-serif;" +
                 "text-align:center;padding-top:40vh'><h2>PC no disponible</h2>" +
                 "<p style='color:#8888aa'>Reintentando...</p>" +
-                "<button onclick='PanelAndroid.cambiarPC()' style='margin-top:30px;padding:12px 22px;" +
+                "<button onclick='PanelAndroid.escanearQR()' style='margin-top:30px;padding:12px 22px;" +
+                "border-radius:12px;border:1px solid #0a84ff;background:#0a84ff;color:#fff;font-size:16px'>" +
+                "Escanear el QR del ordenador</button><br>" +
+                "<button onclick='PanelAndroid.cambiarPC()' style='margin-top:16px;padding:12px 22px;" +
                 "border-radius:12px;border:1px solid #556;background:transparent;color:#8cf;font-size:16px'>" +
                 "Cambiar direccion del PC</button><br>" +
                 "<button onclick='PanelAndroid.entrarDemo()' style='margin-top:16px;padding:12px 22px;" +
@@ -381,6 +425,11 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun cambiarPC() {
             runOnUiThread { pedirDirecciones(false) }
+        }
+
+        @JavascriptInterface
+        fun escanearQR() {
+            runOnUiThread { this@MainActivity.escanearQR(false) }
         }
 
         @JavascriptInterface

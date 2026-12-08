@@ -37,8 +37,9 @@ CREAR EL PROYECTO DESDE CERO (Android Studio)
        <queries><intent><action android:name="android.speech.RecognitionService" /></intent></queries>
      y en <application ...> anade:  android:usesCleartextTraffic="true"
      (el panel va por HTTP; el trafico viaja cifrado por Tailscale).
-  4. Huella dactilar: en app/build.gradle.kts, dentro de dependencies { ... }, anade:
+  4. Huella dactilar y lector de QR: en app/build.gradle.kts, dentro de dependencies { ... }, anade:
        implementation("androidx.biometric:biometric:1.1.0")
+       implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
      y pulsa "Sync Now". Sin esto el proyecto no compila.
   5. Icono: ver "ICONO" arriba.
   6. Build > Generate App Bundles or APKs > Generate APKs.
@@ -53,8 +54,12 @@ MODO DEMO (sin PC, para ensenar la app)
   Con el PC conectado tambien se puede entrar desde el menu (tres rayas > Modo demo).
 
 VINCULAR CON EL QR (sin escribir nada)
-  HocicoOS muestra en el ordenador un codigo QR. Al escanearlo con la camara del movil,
-  la app se abre ya conectada y con el codigo de emparejamiento escrito.
+  HocicoOS muestra en el ordenador un codigo QR. Se puede vincular de dos formas:
+    - Desde fuera de la app: abre la camara del movil y apunta al QR; la app se abre ya
+      conectada y con el codigo de emparejamiento escrito.
+    - Desde la app Android: pulsa "Escanear QR" (sale en la primera configuracion, en
+      "Cambiar PC conectado" y en la pantalla "PC no disponible"). Usa el escaner de Google
+      Play y no pide permiso de camara.
   En Android Studio, en AndroidManifest.xml, dentro de <activity android:name=".MainActivity" ...>:
     - anade  android:launchMode="singleTask"
     - y este bloque:

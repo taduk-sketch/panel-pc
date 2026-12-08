@@ -1097,6 +1097,62 @@ for _f in _MANDO2:
         add(*_f[:9])
     RO[_f[0]] = _f[9]
 
+# --------------------------------------------------------------- iluminacion RGB
+#   es | en | lt | zh | pl | uk | tr | de | fr | ro
+_RGB = [
+    ("Iluminacion RGB", "RGB lighting", "RGB apšvietimas", "RGB 灯光", "Oświetlenie RGB", "RGB-підсвітка", "RGB aydınlatma", "RGB-Beleuchtung", "Éclairage RGB", "Iluminare RGB"),
+    ("Toca para controlar las luces", "Tap to control the lights", "Bakstelėkite, kad valdytumėte šviesas", "点按以控制灯光", "Dotknij, aby sterować światłami", "Торкніться, щоб керувати світлом", "Işıkları kontrol etmek için dokun", "Tippe, um die Lichter zu steuern", "Touchez pour contrôler les lumières", "Atinge pentru a controla luminile"),
+    ("Apagar luces", "Turn lights off", "Išjungti šviesas", "关闭灯光", "Wyłącz światła", "Вимкнути світло", "Işıkları kapat", "Lichter ausschalten", "Éteindre les lumières", "Oprește luminile"),
+    ("Encender luces", "Turn lights on", "Įjungti šviesas", "打开灯光", "Włącz światła", "Увімкнути світло", "Işıkları aç", "Lichter einschalten", "Allumer les lumières", "Aprinde luminile"),
+    ("Dispositivo", "Device", "Įrenginys", "设备", "Urządzenie", "Пристрій", "Aygıt", "Gerät", "Appareil", "Dispozitiv"),
+    ("Dispositivos", "Devices", "Įrenginiai", "设备", "Urządzenia", "Пристрої", "Aygıtlar", "Geräte", "Appareils", "Dispozitive"),
+    ("Color", "Color", "Spalva", "颜色", "Kolor", "Колір", "Renk", "Farbe", "Couleur", "Culoare"),
+    ("Rojo", "Red", "Raudona", "红色", "Czerwony", "Червоний", "Kırmızı", "Rot", "Rouge", "Roșu"),
+    ("Verde", "Green", "Žalia", "绿色", "Zielony", "Зелений", "Yeşil", "Grün", "Vert", "Verde"),
+    ("Azul", "Blue", "Mėlyna", "蓝色", "Niebieski", "Синій", "Mavi", "Blau", "Bleu", "Albastru"),
+    ("Blanco", "White", "Balta", "白色", "Biały", "Білий", "Beyaz", "Weiß", "Blanc", "Alb"),
+    ("Morado", "Purple", "Violetinė", "紫色", "Fioletowy", "Фіолетовий", "Mor", "Lila", "Violet", "Mov"),
+    ("Naranja", "Orange", "Oranžinė", "橙色", "Pomarańczowy", "Помаранчевий", "Turuncu", "Orange", "Orange", "Portocaliu"),
+    ("Cian", "Cyan", "Žydra", "青色", "Cyjan", "Блакитний", "Camgöbeği", "Türkis", "Cyan", "Cyan"),
+    ("Rosa", "Pink", "Rausva", "粉色", "Różowy", "Рожевий", "Pembe", "Rosa", "Rose", "Roz"),
+    ("Brillo", "Brightness", "Ryškumas", "亮度", "Jasność", "Яскравість", "Parlaklık", "Helligkeit", "Luminosité", "Luminozitate"),
+    ("Efectos", "Effects", "Efektai", "效果", "Efekty", "Ефекти", "Efektler", "Effekte", "Effets", "Efecte"),
+    ("Efecto:", "Effect:", "Efektas:", "效果：", "Efekt:", "Ефект:", "Efekt:", "Effekt:", "Effet :", "Efect:"),
+    ("Luces segun la temperatura de la CPU", "Lights based on CPU temperature", "Šviesos pagal CPU temperatūrą", "灯光随 CPU 温度变化", "Światła według temperatury CPU", "Світло залежно від температури CPU", "Işıklar CPU sıcaklığına göre", "Lichter nach CPU-Temperatur", "Lumières selon la température du CPU", "Lumini în funcție de temperatura CPU"),
+    ("Azul en frio y rojo en caliente.", "Blue when cool and red when hot.", "Mėlyna kai vėsu, raudona kai karšta.", "冷时蓝色，热时红色。", "Niebieski gdy chłodno, czerwony gdy gorąco.", "Синій коли холодно, червоний коли гаряче.", "Soğukken mavi, sıcakken kırmızı.", "Blau bei kühl, rot bei heiß.", "Bleu quand c'est froid, rouge quand c'est chaud.", "Albastru când e rece și roșu când e cald."),
+    ("Perfiles de OpenRGB", "OpenRGB profiles", "OpenRGB profiliai", "OpenRGB 配置文件", "Profile OpenRGB", "Профілі OpenRGB", "OpenRGB profilleri", "OpenRGB-Profile", "Profils OpenRGB", "Profile OpenRGB"),
+    ("Nombre del perfil", "Profile name", "Profilio pavadinimas", "配置文件名称", "Nazwa profilu", "Назва профілю", "Profil adı", "Profilname", "Nom du profil", "Numele profilului"),
+    ("Guardar perfil actual", "Save current profile", "Išsaugoti dabartinį profilį", "保存当前配置文件", "Zapisz bieżący profil", "Зберегти поточний профіль", "Mevcut profili kaydet", "Aktuelles Profil speichern", "Enregistrer le profil actuel", "Salvează profilul curent"),
+    ("Todos", "All", "Visi", "全部", "Wszystkie", "Усі", "Tümü", "Alle", "Tous", "Toate"),
+    ("No hay perfiles guardados", "No saved profiles", "Nėra išsaugotų profilių", "没有已保存的配置文件", "Brak zapisanych profili", "Немає збережених профілів", "Kayıtlı profil yok", "Keine gespeicherten Profile", "Aucun profil enregistré", "Nu există profile salvate"),
+    ("Cargar", "Load", "Įkelti", "加载", "Wczytaj", "Завантажити", "Yükle", "Laden", "Charger", "Încarcă"),
+    ("No hay dispositivos", "No devices", "Nėra įrenginių", "没有设备", "Brak urządzeń", "Немає пристроїв", "Aygıt yok", "Keine Geräte", "Aucun appareil", "Nu există dispozitive"),
+    ("Escribe el nombre del perfil", "Enter the profile name", "Įveskite profilio pavadinimą", "输入配置文件名称", "Wpisz nazwę profilu", "Введіть назву профілю", "Profil adını yaz", "Gib den Profilnamen ein", "Saisissez le nom du profil", "Scrie numele profilului"),
+    ("Apagadas", "Off", "Išjungta", "已关闭", "Wyłączone", "Вимкнено", "Kapalı", "Aus", "Éteint", "Oprite"),
+    ("Placa base", "Motherboard", "Pagrindinė plokštė", "主板", "Płyta główna", "Материнська плата", "Anakart", "Hauptplatine", "Carte mère", "Placă de bază"),
+    ("Memoria RAM", "RAM memory", "Operatyvioji atmintis", "内存", "Pamięć RAM", "Оперативна пам'ять", "RAM belleği", "Arbeitsspeicher", "Mémoire RAM", "Memorie RAM"),
+    ("Tarjeta grafica", "Graphics card", "Vaizdo plokštė", "显卡", "Karta graficzna", "Відеокарта", "Ekran kartı", "Grafikkarte", "Carte graphique", "Placă video"),
+    ("Tira LED", "LED strip", "LED juosta", "LED 灯带", "Taśma LED", "LED-стрічка", "LED şerit", "LED-Streifen", "Bande LED", "Bandă LED"),
+    ("Raton", "Mouse", "Pelė", "鼠标", "Mysz", "Миша", "Fare", "Maus", "Souris", "Mouse"),
+    ("Alfombrilla", "Mouse pad", "Pelės kilimėlis", "鼠标垫", "Podkładka", "Килимок для миші", "Mouse pad", "Mauspad", "Tapis de souris", "Covoraș"),
+    ("Auriculares", "Headphones", "Ausinės", "耳机", "Słuchawki", "Навушники", "Kulaklık", "Kopfhörer", "Casque", "Căști"),
+    ("Soporte de auriculares", "Headphone stand", "Ausinių stovas", "耳机支架", "Stojak na słuchawki", "Підставка для навушників", "Kulaklık standı", "Kopfhörerständer", "Support casque", "Suport pentru căști"),
+    ("Bombilla", "Light bulb", "Lemputė", "灯泡", "Żarówka", "Лампочка", "Ampul", "Glühbirne", "Ampoule", "Bec"),
+    ("Altavoz", "Speaker", "Garsiakalbis", "音箱", "Głośnik", "Динамік", "Hoparlör", "Lautsprecher", "Enceinte", "Difuzor"),
+    ("Virtual", "Virtual", "Virtualus", "虚拟", "Wirtualny", "Віртуальний", "Sanal", "Virtuell", "Virtuel", "Virtual"),
+    ("Almacenamiento", "Storage", "Saugykla", "存储", "Pamięć masowa", "Накопичувач", "Depolama", "Speicher", "Stockage", "Stocare"),
+    ("Caja", "Case", "Korpusas", "机箱", "Obudowa", "Корпус", "Kasa", "Gehäuse", "Boîtier", "Carcasă"),
+    ("Microfono", "Microphone", "Mikrofonas", "麦克风", "Mikrofon", "Мікрофон", "Mikrofon", "Mikrofon", "Micro", "Microfon"),
+    ("Accesorio", "Accessory", "Priedas", "配件", "Akcesorium", "Аксесуар", "Aksesuar", "Zubehör", "Accessoire", "Accesoriu"),
+    ("Teclado numerico", "Numeric keypad", "Skaitmeninė klaviatūra", "数字键盘", "Klawiatura numeryczna", "Цифрова клавіатура", "Sayısal tuş takımı", "Nummernblock", "Pavé numérique", "Tastatură numerică"),
+    ("Portatil", "Laptop", "Nešiojamasis kompiuteris", "笔记本电脑", "Laptop", "Ноутбук", "Dizüstü", "Laptop", "Ordinateur portable", "Laptop"),
+    ("Otro", "Other", "Kitas", "其他", "Inny", "Інший", "Diğer", "Andere", "Autre", "Altul"),
+]
+for _f in _RGB:
+    if _f[0] not in T:
+        add(*_f[:9])
+    RO[_f[0]] = _f[9]
+
 for _clave, _texto in RO.items():
     if _clave in T:
         T[_clave]["ro"] = _texto

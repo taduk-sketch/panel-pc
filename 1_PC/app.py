@@ -25,6 +25,7 @@ import urllib.request
 from urllib.parse import urlsplit, urlparse, parse_qs, urlencode
 import psutil
 import refrigeracion
+import rgb
 from flask import Flask, jsonify, request, Response, send_from_directory
 import idiomas
 
@@ -1636,6 +1637,11 @@ PAGE = """
           <div class="value" id="refri_modo" style="color:#40c4ff;font-size:22px">..</div>
           <div class="sub" id="refri_sub">..</div>
         </div>
+        <div class="tile tap" id="t_rgb" style="display:none;grid-column:1/-1" onclick="verDetalle('rgb')">
+          <div class="label">Iluminacion RGB <span class="mas">Detalle &#8250;</span></div>
+          <div class="value" id="rgb_estado" style="color:#40c4ff;font-size:22px">..</div>
+          <div class="sub" id="rgb_sub">Toca para controlar las luces</div>
+        </div>
       </div>
       <div class="tile" style="margin-bottom:10px">
         <div class="label">Tu PC</div>
@@ -1741,6 +1747,51 @@ PAGE = """
       <div class="small" style="margin-top:10px">Al cerrar el panel, al acabarse el tiempo o si la CPU pasa de 95 &deg;C en manual, todo vuelve solo a lo seguro.</div>
       <div class="titulo" style="margin-top:18px">Lo que mas calienta</div>
       <div class="small" id="refri_procesos">Cargando...</div>
+    </div>
+
+    <div id="d_rgb" style="display:none">
+      <div class="cab">
+        <button class="ed" onclick="volver()">&#8249; Volver</button>
+        <div class="titulo">Iluminacion RGB</div>
+      </div>
+      <button class="turbo" id="rgb_boton" onclick="rgbApagarEncender()"><span id="rgb_boton_txt">Apagar luces</span></button>
+      <div class="aviso" id="rgb_msg" style="display:none"></div>
+      <div class="tile" style="margin-bottom:10px">
+        <div class="label">Dispositivo</div>
+        <select class="entrada" id="rgb_disp" style="width:100%;margin:0"></select>
+      </div>
+      <div class="tile" style="margin-bottom:10px">
+        <div class="label">Color</div>
+        <input type="color" id="rgb_color" value="#0078ff" style="width:100%;height:46px;background:#0b0b12;border:1px solid #23233a;border-radius:8px" onchange="rgbColor(this.value)">
+      </div>
+      <div class="orden" id="rgb_colores" style="flex-wrap:wrap">
+        <button style="flex:1 1 22%;color:#ff5252;border-color:#ff5252" onclick="rgbColor('#ff0000')">Rojo</button>
+        <button style="flex:1 1 22%;color:#69f0ae;border-color:#69f0ae" onclick="rgbColor('#00ff00')">Verde</button>
+        <button style="flex:1 1 22%;color:#40c4ff;border-color:#40c4ff" onclick="rgbColor('#0000ff')">Azul</button>
+        <button style="flex:1 1 22%;color:#eeeeee;border-color:#eeeeee" onclick="rgbColor('#ffffff')">Blanco</button>
+        <button style="flex:1 1 22%;color:#b388ff;border-color:#b388ff" onclick="rgbColor('#9600ff')">Morado</button>
+        <button style="flex:1 1 22%;color:#ff9100;border-color:#ff9100" onclick="rgbColor('#ff5a00')">Naranja</button>
+        <button style="flex:1 1 22%;color:#18ffff;border-color:#18ffff" onclick="rgbColor('#00dcff')">Cian</button>
+        <button style="flex:1 1 22%;color:#ff4081;border-color:#ff4081" onclick="rgbColor('#ff2896')">Rosa</button>
+      </div>
+      <div class="tile" style="margin-bottom:10px">
+        <div class="label">Brillo <span id="rgb_brillo_v">100 %</span></div>
+        <input type="range" id="rgb_brillo" min="0" max="100" step="5" value="100" style="width:100%"
+               oninput="set('rgb_brillo_v', this.value + ' %')" onchange="rgbBrillo()">
+      </div>
+      <div class="titulo">Efectos</div>
+      <div class="orden" id="rgb_efectos" style="flex-wrap:wrap"></div>
+      <div class="tile" style="margin-bottom:10px">
+        <label class="fila" style="gap:10px;align-items:center"><input type="checkbox" id="rgb_temp" onchange="rgbTemperatura()">
+          <span>Luces segun la temperatura de la CPU</span></label>
+        <div class="small">Azul en frio y rojo en caliente.</div>
+      </div>
+      <div class="titulo">Perfiles de OpenRGB</div>
+      <div id="rgb_perfiles"></div>
+      <input class="entrada" id="rgb_perfil_nombre" type="text" maxlength="40" placeholder="Nombre del perfil" autocomplete="off">
+      <button class="btn" style="width:100%;font-size:15px" onclick="rgbPerfilGuardar()">Guardar perfil actual</button>
+      <div class="titulo">Dispositivos</div>
+      <div id="rgb_dispositivos"></div>
     </div>
 
     <div id="d_gpu" style="display:none">
@@ -2216,6 +2267,16 @@ PAGE = """
       { id: 'm1', nombre: 'Modo juego', pasos: [{ tipo: 'cerrar', nombre: 'chrome.exe' }, { tipo: 'abrir', id: 'steam' }, { tipo: 'volumen', nivel: 70 }] },
       { id: 'm2', nombre: 'Musica', pasos: [{ tipo: 'abrir', id: 'spotify' }, { tipo: 'esperar', seg: 3 }, { tipo: 'tecla', accion: 'play' }] }
     ],
+    rgb: {
+      encendido: true, color: '#0078ff', brillo: 100, efecto: '', temperatura: false, dispositivo: null,
+      dispositivos: [
+        { id: 0, nombre: 'MSI MAG B550 TOMAHAWK', fabricante: 'MSI', tipo: 'Placa base', leds: 12, zonas: ['Zona 1', 'Zona 2'], modo_activo: 'Direct', color: '#0078ff' },
+        { id: 1, nombre: 'Corsair Vengeance RGB', fabricante: 'Corsair', tipo: 'Memoria RAM', leds: 20, zonas: ['Modulo 1', 'Modulo 2'], modo_activo: 'Rainbow', color: '#00dcff' },
+        { id: 2, nombre: 'NVIDIA GeForce RTX 3080', fabricante: 'NVIDIA', tipo: 'Tarjeta grafica', leds: 8, zonas: ['Logo'], modo_activo: 'Direct', color: '#0078ff' }
+      ],
+      efectos: ['Rainbow', 'Breathing', 'Spectrum Cycle', 'Color Wave'],
+      perfiles: ['Juego', 'Noche']
+    },
     archivos: [['Fotos_vacaciones.zip', 48234111, 2], ['Factura_luz.pdf', 182334, 26], ['Presentacion.pptx', 5233190, 50],
       ['Cancion_nueva.mp3', 7311200, 75]].map(function (a) {
       return { nombre: a[0], size: a[1], mtime: Math.floor(T0 / 1000) - a[2] * 3600 };
@@ -2245,6 +2306,11 @@ PAGE = """
         const R = S.refri || { modo: 'auto', hasta: 0, guardian: false, umbral: 90 };
         return { disponible: true, modo: R.modo, quedan: R.hasta ? Math.max(0, Math.round((R.hasta - Date.now()) / 1000)) : 0,
                  guardian: R.guardian, umbral: R.umbral, rpm: R.modo === 'auto' ? 2650 : 5900, aviso: '' };
+      })(),
+      rgb: (function () {
+        const R = S.rgb || {};
+        return { conectado: true, dispositivos: (R.dispositivos || []).length, color: R.color || '#0078ff',
+                 efecto: R.efecto || '', encendido: R.encendido !== false, temperatura: !!R.temperatura };
       })()
     };
   }
@@ -2412,6 +2478,29 @@ PAGE = """
       S.refri.guardian = !!b.activo;
       if (b.umbral) S.refri.umbral = b.umbral;
       return { ok: true, msg: S.refri.guardian ? 'Guardian termico activado: turbo a partir de ' + S.refri.umbral + ' grados.' : 'Guardian termico desactivado.' };
+    },
+    '/api/rgb': function (b, metodo) {
+      if (!S.rgb) S.rgb = { encendido: true, color: '#0078ff', brillo: 100, efecto: '', temperatura: false, dispositivo: null, dispositivos: [], efectos: [], perfiles: [] };
+      const R = S.rgb;
+      if (metodo === 'POST' && b && b.accion) {
+        if (b.accion === 'color') { R.color = b.color || R.color; R.efecto = ''; R.encendido = true; return { ok: true, msg: 'Color aplicado.' }; }
+        if (b.accion === 'brillo') { R.brillo = lim(parseInt(b.brillo, 10) || 0, 0, 100); return { ok: true, msg: 'Brillo al ' + R.brillo + ' %.' }; }
+        if (b.accion === 'efecto') { R.efecto = b.efecto || ''; R.encendido = true; return { ok: true, msg: 'Efecto ' + R.efecto + ' activado.' }; }
+        if (b.accion === 'apagar') { R.encendido = false; return { ok: true, msg: 'Luces apagadas.' }; }
+        if (b.accion === 'encender') { R.encendido = true; return { ok: true, msg: 'Luces encendidas.' }; }
+        if (b.accion === 'temperatura') { R.temperatura = !!b.activo; R.encendido = true; return { ok: true, msg: R.temperatura ? 'Luces segun la temperatura de la CPU.' : 'Control por temperatura desactivado.' }; }
+        if (b.accion === 'perfil_cargar') { return { ok: true, msg: 'Perfil ' + b.nombre + ' cargado.' }; }
+        if (b.accion === 'perfil_guardar') {
+          if (b.nombre && R.perfiles.indexOf(b.nombre) < 0) R.perfiles.push(b.nombre);
+          return { ok: true, msg: 'Perfil ' + b.nombre + ' guardado.' };
+        }
+        return { ok: false, msg: 'Accion no valida.' };
+      }
+      return {
+        ok: true, conectado: true, msg: '', puerto: 6742, efectos: R.efectos || [],
+        perfiles: R.perfiles || [], dispositivos: R.dispositivos || [],
+        estado: { color: R.color, brillo: R.brillo, efecto: R.efecto, encendido: R.encendido, temperatura: R.temperatura, dispositivo: R.dispositivo }
+      };
     },
     '/api/bat_detalle': function () {
       const b = bateria();
@@ -5966,6 +6055,7 @@ function verDetalle(v) {
   document.getElementById('d_gpu').style.display = (v === 'gpu') ? 'block' : 'none';
   document.getElementById('d_bat').style.display = (v === 'bat') ? 'block' : 'none';
   document.getElementById('d_refri').style.display = (v === 'refri') ? 'block' : 'none';
+  document.getElementById('d_rgb').style.display = (v === 'rgb') ? 'block' : 'none';
   window.scrollTo(0, 0);
   if (v !== 'home') cargarDetalle();
 }
@@ -6091,6 +6181,8 @@ async function cargarDetalle() {
     } else if (vista === 'refri') {
       await cargarRefri();
       await cargarRefriProcesos();
+    } else if (vista === 'rgb') {
+      await cargarRgb();
     } else if (vista === 'bat') {
       const r = await fetch('/api/bat_detalle');
       const d = await r.json();
@@ -6265,6 +6357,151 @@ async function refriInstalar() {
   if (d) { aviso(d.msg); cargarRefri(); }
 }
 
+// ---- iluminacion RGB: OpenRGB ----
+let rgbUlt = null;
+function rgbDisp() {
+  const e = document.getElementById('rgb_disp');
+  return (e && e.value !== '') ? parseInt(e.value, 10) : null;
+}
+function pintarRgbResumen(r) {
+  const t = document.getElementById('t_rgb');
+  if (!r) { t.style.display = 'none'; return; }
+  t.style.display = '';
+  let texto = 'Apagadas';
+  let color = '#8888aa';
+  if (r.encendido) {
+    if (r.efecto) { texto = r.efecto; color = '#b388ff'; }
+    else { texto = r.color || '..'; color = r.color || '#40c4ff'; }
+  }
+  set('rgb_estado', texto);
+  document.getElementById('rgb_estado').style.color = color;
+  set('rgb_sub', 'Toca para controlar las luces');
+}
+async function cargarRgb() {
+  try {
+    const r = await fetch('/api/rgb', { cache: 'no-store' });
+    const d = await r.json();
+    rgbUlt = d;
+    pintarRgb(d);
+  } catch (e) {}
+}
+function pintarRgb(d) {
+  const est = d.estado || {};
+  const encendido = est.encendido !== false;
+  const bt = document.getElementById('rgb_boton');
+  bt.classList.toggle('on', !encendido);
+  set('rgb_boton_txt', encendido ? 'Apagar luces' : 'Encender luces');
+  const msg = document.getElementById('rgb_msg');
+  const avisoTxt = (!d.conectado && d.msg) ? d.msg : '';
+  msg.textContent = avisoTxt;
+  msg.style.display = avisoTxt ? 'block' : 'none';
+  const sel = document.getElementById('rgb_disp');
+  const antes = sel.value;
+  sel.textContent = '';
+  const todos = document.createElement('option');
+  todos.value = '';
+  ponerTextoIdioma(todos, 'Todos');
+  sel.appendChild(todos);
+  (d.dispositivos || []).forEach(function (c) {
+    const o = document.createElement('option');
+    o.value = c.id;
+    ponerTextoPartesIdioma(o, [c.nombre, ' (', c.tipo, ')']);
+    sel.appendChild(o);
+  });
+  let elegido = antes;
+  if (elegido === '' && est.dispositivo !== null && est.dispositivo !== undefined) elegido = String(est.dispositivo);
+  const existe = (d.dispositivos || []).some(function (c) { return String(c.id) === String(elegido); });
+  sel.value = existe ? String(elegido) : '';
+  const col = document.getElementById('rgb_color');
+  if (document.activeElement !== col) col.value = est.color || '#0078ff';
+  const br = document.getElementById('rgb_brillo');
+  if (document.activeElement !== br) {
+    const b = (est.brillo === null || est.brillo === undefined) ? 100 : est.brillo;
+    br.value = b;
+    set('rgb_brillo_v', b + ' %');
+  }
+  const tm = document.getElementById('rgb_temp');
+  if (document.activeElement !== tm) tm.checked = !!est.temperatura;
+  const ef = document.getElementById('rgb_efectos');
+  ef.textContent = '';
+  (d.efectos || []).forEach(function (n) {
+    const b = document.createElement('button');
+    b.textContent = n;
+    b.style.flex = '1 1 30%';
+    if (est.efecto === n) b.classList.add('on');
+    b.onclick = function () { rgbAccion('efecto', { efecto: n, dispositivo: rgbDisp() }); };
+    ef.appendChild(b);
+  });
+  const pr = document.getElementById('rgb_perfiles');
+  pr.textContent = '';
+  const perfiles = d.perfiles || [];
+  if (!perfiles.length) {
+    const s = document.createElement('div');
+    s.className = 'small';
+    ponerTextoIdioma(s, 'No hay perfiles guardados');
+    pr.appendChild(s);
+  } else {
+    perfiles.forEach(function (n) {
+      const f = document.createElement('div');
+      f.className = 'fila';
+      const nom = document.createElement('div');
+      nom.className = 'info nom';
+      nom.textContent = n;
+      const b = document.createElement('button');
+      b.className = 'btn peq';
+      ponerTextoIdioma(b, 'Cargar');
+      b.onclick = function () { rgbAccion('perfil_cargar', { nombre: n }); };
+      f.appendChild(nom);
+      f.appendChild(b);
+      pr.appendChild(f);
+    });
+  }
+  const dl = document.getElementById('rgb_dispositivos');
+  dl.textContent = '';
+  const lista = d.dispositivos || [];
+  if (!lista.length) {
+    const s = document.createElement('div');
+    s.className = 'small';
+    ponerTextoIdioma(s, 'No hay dispositivos');
+    dl.appendChild(s);
+  } else {
+    lista.forEach(function (c) {
+      const f = document.createElement('div');
+      f.className = 'tile';
+      f.style.marginBottom = '8px';
+      const n = document.createElement('div');
+      n.className = 'label';
+      n.textContent = c.nombre;
+      f.appendChild(n);
+      const det = document.createElement('div');
+      det.className = 'small';
+      ponerTextoPartesIdioma(det, [c.tipo, ' \u00b7 ', { dato: c.leds }, ' LEDs']);
+      f.appendChild(det);
+      const efe = document.createElement('div');
+      efe.className = 'small';
+      ponerTextoPartesIdioma(efe, ['Efecto:', ' ', c.modo_activo || '\u2014']);
+      f.appendChild(efe);
+      dl.appendChild(f);
+    });
+  }
+}
+async function rgbAccion(accion, extra) {
+  const d = await apiAuth('/api/rgb', Object.assign({ accion: accion }, extra || {}), 20000);
+  if (d) { aviso(d.msg); cargarRgb(); }
+}
+function rgbColor(c) { rgbAccion('color', { color: c, dispositivo: rgbDisp() }); }
+function rgbBrillo() { rgbAccion('brillo', { brillo: parseInt(document.getElementById('rgb_brillo').value, 10) || 0 }); }
+function rgbApagarEncender() {
+  const encendido = !!(rgbUlt && rgbUlt.estado && rgbUlt.estado.encendido !== false);
+  rgbAccion(encendido ? 'apagar' : 'encender');
+}
+function rgbTemperatura() { rgbAccion('temperatura', { activo: document.getElementById('rgb_temp').checked }); }
+function rgbPerfilGuardar() {
+  const nombre = (document.getElementById('rgb_perfil_nombre').value || '').trim();
+  if (!nombre) { aviso('Escribe el nombre del perfil'); return; }
+  rgbAccion('perfil_guardar', { nombre: nombre });
+}
+
 function pintarBateria(b) {
   document.getElementById('t_bat').style.display = b ? '' : 'none';
   if (!b) return;
@@ -6329,6 +6566,7 @@ async function load() {
     if (d.cpu_watts !== null) push(H.cwatts, d.cpu_watts);
     pintarBateria(d.bateria);
     pintarRefriResumen(d.refri);
+    pintarRgbResumen(d.rgb);
     if (tab === 'rend') {
       if (vista === 'home') {
         draw('c_cpu', H.cpu, '0,255,170', 100);
@@ -6751,6 +6989,10 @@ def datos_metricas(con_red=True):
         data["refri"] = refrigeracion.resumen()
     except Exception:
         data["refri"] = None
+    try:
+        data["rgb"] = rgb.resumen()
+    except Exception:
+        data["rgb"] = None
     if con_red:
         up, down = red_actual()
         data["net_up"] = round(up)
@@ -6795,6 +7037,34 @@ def api_refri_instalar():
     if not token_valido():
         return sin_token()
     ok, msg = refrigeracion.instalar_ayudante_mac()
+    return jsonify(ok=ok, msg=msg)
+
+@app.route("/api/rgb", methods=["GET", "POST"])
+def api_rgb():
+    if request.method == "GET":
+        return jsonify(rgb.estado())
+    if not token_valido():
+        return sin_token()
+    j = request.get_json(silent=True) or {}
+    accion = str(j.get("accion") or "")
+    if accion == "color":
+        ok, msg = rgb.poner_color(j.get("color"), j.get("dispositivo"))
+    elif accion == "brillo":
+        ok, msg = rgb.poner_brillo(j.get("brillo"))
+    elif accion == "efecto":
+        ok, msg = rgb.poner_efecto(j.get("efecto"), j.get("dispositivo"))
+    elif accion == "apagar":
+        ok, msg = rgb.apagar()
+    elif accion == "encender":
+        ok, msg = rgb.encender()
+    elif accion == "temperatura":
+        ok, msg = rgb.poner_temperatura(bool(j.get("activo")))
+    elif accion == "perfil_cargar":
+        ok, msg = rgb.cargar_perfil(j.get("nombre"))
+    elif accion == "perfil_guardar":
+        ok, msg = rgb.guardar_perfil(j.get("nombre"))
+    else:
+        ok, msg = False, "Accion no valida."
     return jsonify(ok=ok, msg=msg)
 
 @app.route("/api/metrics")
@@ -7163,6 +7433,9 @@ def texto_comp(m, comp, met):
     return None
 
 def consultar(S):
+    r = rgb.voz(S)
+    if r:
+        return dict(tipo="hablar", texto=r)
     if ("mas" in S and S & {"consume", "consumiendo", "gasta", "gastando", "usa", "usando", "come", "pesa", "ocupa"}) \
             or S & {"lento", "lenta", "cuelga", "colgado", "ralentiza", "pesado"}:
         return dict(tipo="hablar", texto=texto_top())
@@ -9365,6 +9638,10 @@ def arrancar():
     iniciar_muestreo()
     try:
         refrigeracion.iniciar(DATOS_DIR, lambda: lhm_data().get("cpu_temp"), registrar)
+    except Exception:
+        pass
+    try:
+        rgb.iniciar(DATOS_DIR, lambda: lhm_data().get("cpu_temp"), registrar)
     except Exception:
         pass
     app.run(host="0.0.0.0", port=puerto)

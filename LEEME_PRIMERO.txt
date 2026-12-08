@@ -39,6 +39,13 @@ LO QUE PUEDES HACER
 - Refrigeración y Turbo enfriar: controla los ventiladores y baja el consumo.
   En Mac, activa una vez HocicoOS > Más opciones > Activar control de
   ventiladores. En Windows usa LibreHardwareMonitor y el modo de energía.
+- Iluminación RGB: color, brillo, efectos y perfiles para las luces del PC,
+  apagarlas o hacer que sigan la temperatura de la CPU. Por voz: «pon las
+  luces en rojo», «apaga las luces», «luces arcoíris» o «luces según la
+  temperatura». Necesita OpenRGB (openrgb.org) abierto: en OpenRGB 1.0 el
+  servidor ya va encendido (Settings > Server, 127.0.0.1:6742); en versiones
+  anteriores, pestaña SDK Server > Start Server. Mejor si OpenRGB arranca con
+  Windows (Settings > Start at Login).
 - Ventana de escritorio con aspecto de móvil: en Mac, «Abrir panel»; en Windows,
   «Panel de escritorio HocicoOS» o «HocicoOS en otro ordenador».
 - Arrastra archivos sobre el panel (o pégalos con Ctrl/Cmd+V) para mandarlos
