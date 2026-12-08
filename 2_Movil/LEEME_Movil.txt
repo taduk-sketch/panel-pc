@@ -1,6 +1,6 @@
-APP ANDROID (Panel PC)
+APP ANDROID (HocicoOS)
 ======================
-Proyecto de Android Studio: Panel PC (paquete com.example.panelpc), Kotlin.
+Proyecto de Android Studio: HocicoOS (paquete com.example.panelpc), Kotlin.
 
 CAMBIAR EL CODIGO DE LA APP
 1. Abre MainActivity.kt en Android Studio (app > kotlin+java > com.example.panelpc).
@@ -28,7 +28,7 @@ ICONO
   Icono_512.png es el icono completo de 512x512 por si se sube a una tienda de apps.
 
 CREAR EL PROYECTO DESDE CERO (Android Studio)
-  1. New Project > Empty Views Activity. Nombre: Panel PC. Paquete: com.example.panelpc. Lenguaje: Kotlin.
+  1. New Project > Empty Views Activity. Nombre: HocicoOS. Paquete: com.example.panelpc. Lenguaje: Kotlin.
   2. Sustituye MainActivity.kt por el de esta carpeta.
   3. En AndroidManifest.xml:
        <uses-permission android:name="android.permission.INTERNET" />
@@ -51,3 +51,17 @@ MODO DEMO (sin PC, para ensenar la app)
   (esta carpeta) en Android Studio dentro de app > src > main > assets (crea la carpeta
   assets si no existe) antes de generar el APK.
   Con el PC conectado tambien se puede entrar desde el menu (tres rayas > Modo demo).
+
+VINCULAR CON EL QR (sin escribir nada)
+  HocicoOS muestra en el ordenador un codigo QR. Al escanearlo con la camara del movil,
+  la app se abre ya conectada y con el codigo de emparejamiento escrito.
+  En Android Studio, en AndroidManifest.xml, dentro de <activity android:name=".MainActivity" ...>:
+    - anade  android:launchMode="singleTask"
+    - y este bloque:
+        <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="hocicoos" />
+        </intent-filter>
+  (En iPhone ya viene preparado en el proyecto de Xcode.)

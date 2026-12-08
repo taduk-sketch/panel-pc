@@ -1,32 +1,56 @@
-PANEL PC - INSTALACION
-======================
-Controla tu PC con Windows desde un movil Android, por una conexion privada y cifrada (Tailscale).
+HOCICOOS 2.0 — INSTALACIÓN EN WINDOWS
+======================================
 
-EN EL PC (Windows 10 u 11)
-  1. Doble clic en  PanelPC_Instalador.exe
-     - Si Windows dice "Windows protegio su PC": pulsa "Mas informacion" y luego
-       "Ejecutar de todos modos". (El programa no esta firmado; el codigo esta publicado.)
-     - Acepta el aviso de administrador cuando salga: sirve para instalar Tailscale y abrir
-       el cortafuegos SOLO para Tailscale. Solo lo pide una vez.
-     - Abre Tailscale (icono junto al reloj) e inicia sesion. Apunta que cuenta usas.
-  2. Al terminar sale una ventana con la comprobacion de todo, la DIRECCION del PC
-     (empieza por 100.) y, la primera vez, un CODIGO DE EMPAREJAMIENTO de 6 cifras.
+ANTES DE EMPEZAR
+----------------
+- Necesitas conexión a Internet.
+- Ten a mano la cuenta que usarás en Tailscale, tanto en el PC como en el móvil.
+- No abras el puerto 5000 en el router.
 
-EN EL MOVIL (Android)
-  3. Instala Tailscale desde Google Play e inicia sesion con LA MISMA cuenta que en el PC.
-  4. Copia PanelPC-xx.apk al movil y abrelo para instalar la app
-     (Android pedira permiso para instalar desde esa fuente).
-  5. Abre la app, escribe la direccion del PC, y crea tu codigo de seguridad.
-     La app te pedira el codigo de emparejamiento de 6 cifras de la ventana del PC.
-  6. Si tu movil tiene huella, la app te ofrece usarla en lugar del codigo.
+EN EL PC
+--------
+1. Haz doble clic en PanelPC_Instalador.exe.
+2. Si aparece «Windows protegió su PC», pulsa «Más información» y
+   «Ejecutar de todos modos».
+3. Cuando Windows pregunte si permites cambios, pulsa «Sí». Solo se necesita
+   para instalar Tailscale y preparar el cortafuegos.
+4. Si se abre Tailscale, inicia sesión. Usa la misma cuenta en el móvil.
+5. Al terminar, HocicoOS mostrará la dirección (empieza por 100.) y el código
+   de emparejamiento de seis cifras. Apúntalos. Si no aparece la ventana,
+   abre HocicoOS desde el acceso directo.
+6. Para ver el panel también en el ordenador, abre «Panel de escritorio
+   HocicoOS» (ventana con aspecto de móvil) o «HocicoOS en otro ordenador»
+   para conectar con otro equipo. Usa el mismo PIN.
 
-PARA QUITARLO TODO
-  - En el PC: menu Inicio > "Desinstalar Panel PC"
-    (o Configuracion > Aplicaciones > Panel PC > Desinstalar,
-     o volver a abrir PanelPC_Instalador.exe y elegir "No").
-    Quita el programa, los accesos, el arranque automatico, el cortafuegos y tu configuracion.
-  - En el movil: desinstala la app como cualquier otra.
+EN EL MÓVIL
+-----------
+1. Instala y abre Tailscale. Inicia sesión con la misma cuenta que en el PC.
+2. Instala y abre la app HocicoOS.
+3. Escribe la dirección del PC que anotaste, o escanea el QR que el PC
+   muestra con «Vincular un móvil (código QR)».
+4. La primera vez, introduce el código de emparejamiento que aparece en el PC
+   y crea tu PIN personal. El código de emparejamiento no es tu PIN.
 
-SEGURIDAD
-  Este programa controla tu ordenador. Usa un codigo fuerte (6 cifras o mas) y no abras
-  nunca el puerto 5000 en tu router: todo va por Tailscale.
+LO QUE PUEDES HACER
+-------------------
+- Modo demo: prueba la app con datos inventados, sin tocar ningún PC.
+- Idiomas: diez, incluido el rumano (la voz sigue en español).
+- Refrigeración y Turbo enfriar: controla los ventiladores y baja el consumo.
+  En Windows abre LibreHardwareMonitor como administrador y usa el modo de
+  energía del sistema. En Mac se activa una vez desde HocicoOS > Más opciones.
+- Arrastra archivos sobre el panel (o pégalos con Ctrl+V) para mandarlos al PC.
+- En Mac se muestran batería, temperatura y vatios cuando el equipo los expone.
+
+SI ALGO NO TERMINA
+------------------
+- Vuelve a abrir PanelPC_Instalador.exe para reparar la instalación.
+- Si el PC no aparece en el móvil, comprueba que Tailscale diga «Conectado» en
+  ambos dispositivos y que uses la misma cuenta.
+- Si Windows no dio permiso, ejecuta de nuevo el instalador y pulsa «Sí».
+- No publiques la dirección ni el código de emparejamiento.
+
+PARA DESINSTALAR
+----------------
+Menú Inicio > «Desinstalar HocicoOS». La desinstalación pregunta antes de
+eliminar la configuración y puede quitar también Tailscale si así lo eliges.
+Los archivos recibidos del móvil no se borran.

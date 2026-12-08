@@ -31,7 +31,7 @@ PIN Y SEGURIDAD
 
 ARRANCAR
 - Instalador de un solo archivo: PanelPC_Instalador.exe (doble clic). Arranque con
-  Windows opcional. Desinstalar: menu Inicio > Desinstalar Panel PC.
+  Windows opcional. Desinstalar: menu Inicio > Desinstalar HocicoOS.
 - Con Python: PanelPC.bat en shell:startup, o Iniciar_Panel.bat a mano.
 - Actualizar con Python: 1_PC\Instalar_o_Actualizar_Panel.bat
 

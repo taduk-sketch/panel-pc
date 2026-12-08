@@ -1,11 +1,11 @@
 #!/bin/bash
-# Panel PC para Mac: prepara Python (solo la primera vez) y arranca el panel.
+# HocicoOS para Mac: prepara Python (solo la primera vez) y arranca el panel.
 # Uso:  bash ~/panel-pc/1_PC/Iniciar_Panel_Mac.command
 
 CARPETA="$(cd "$(dirname "$0")" && pwd)"
 DATOS="$HOME/panel"
 VENV="$DATOS/venv"
-PAQUETES="flask psutil pillow pyobjc-framework-Quartz pyobjc-framework-Cocoa pyobjc-framework-ApplicationServices"
+PAQUETES="flask psutil pillow segno pyobjc-framework-Quartz pyobjc-framework-Cocoa pyobjc-framework-ApplicationServices"
 
 mkdir -p "$DATOS"
 
@@ -34,5 +34,5 @@ fi
 
 export PANELPC_DATOS="$DATOS"
 cd "$CARPETA" || exit 1
-echo "Arrancando Panel PC... (para pararlo: Ctrl + C)"
+echo "Arrancando HocicoOS... (para pararlo: Ctrl + C)"
 exec "$VENV/bin/python" app.py

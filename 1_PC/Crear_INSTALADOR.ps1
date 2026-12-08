@@ -8,7 +8,7 @@ Set-Location $aqui
 Write-Host ""
 Write-Host "=== PANEL PC: crear el instalador de un solo archivo ===" -ForegroundColor Green
 
-foreach ($f in @("app.py", "lanzador.py", "comun.py", "instalador.py", "PanelPC.ico", "LEEME_Paquete.txt")) {
+foreach ($f in @("app.py", "idiomas.py", "refrigeracion.py", "lanzador.py", "comun.py", "instalador.py", "PanelPC.ico", "LEEME_Paquete.txt")) {
     if (-not (Test-Path (Join-Path $aqui $f))) {
         Write-Host ("Falta " + $f + " junto a este archivo.") -ForegroundColor Red
         exit 1
@@ -21,12 +21,12 @@ if (-not (Get-Command py -ErrorAction SilentlyContinue)) {
 
 Write-Host ""
 Write-Host "1/4 Instalando herramientas (necesita internet)..." -ForegroundColor Green
-& py -m pip install --disable-pip-version-check pyinstaller flask psutil pillow pycaw comtypes
+& py -m pip install --disable-pip-version-check pyinstaller flask psutil pillow pycaw comtypes segno
 if ($LASTEXITCODE -ne 0) { Write-Host "No se pudieron instalar las herramientas." -ForegroundColor Red; exit 1 }
 
 Write-Host ""
 Write-Host "2/4 Compilando PanelPC.exe (el panel)..." -ForegroundColor Green
-& py -m PyInstaller --noconfirm --clean --onefile --noconsole --name PanelPC --icon PanelPC.ico --collect-submodules pycaw --collect-submodules comtypes lanzador.py
+& py -m PyInstaller --noconfirm --clean --onefile --noconsole --name PanelPC --icon PanelPC.ico --collect-submodules pycaw --collect-submodules comtypes --hidden-import segno --hidden-import idiomas --hidden-import refrigeracion lanzador.py
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path "dist\PanelPC.exe")) {
     Write-Host "Error al compilar PanelPC.exe. Copia lo que sale arriba en rojo." -ForegroundColor Red
     exit 1

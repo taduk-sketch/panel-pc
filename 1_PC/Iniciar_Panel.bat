@@ -1,5 +1,5 @@
 @echo off
-title Panel PC
+title HocicoOS
 cd /d "%USERPROFILE%\panel"
 if not exist app.py (
   echo No encuentro app.py en %USERPROFILE%\panel

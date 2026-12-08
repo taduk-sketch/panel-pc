@@ -1,4 +1,4 @@
-# Funciones propias de macOS para Panel PC.
+# Funciones propias de macOS para HocicoOS.
 # app.py solo usa este archivo cuando funciona en un Mac (sys.platform == "darwin").
 # Raton y teclado: Quartz (pide permiso de Accesibilidad).
 # Captura de pantalla: la hace app.py con Pillow (pide permiso de Grabacion de pantalla).
@@ -126,6 +126,18 @@ def raton_mover(dx, dy):
     _post(ev)
 
 
+def raton_pos(x, y):
+    """Coloca el puntero en una coordenada normalizada de la pantalla principal."""
+    q = _q()
+    b = q.CGDisplayBounds(q.CGMainDisplayID())
+    nx = min(max(float(x), 0.0), 1.0)
+    ny = min(max(float(y), 0.0), 1.0)
+    px = b.origin.x + min(max(nx * b.size.width, 0), b.size.width - 1)
+    py = b.origin.y + min(max(ny * b.size.height, 0), b.size.height - 1)
+    ev = q.CGEventCreateMouseEvent(None, q.kCGEventMouseMoved, (px, py), q.kCGMouseButtonLeft)
+    _post(ev)
+
+
 def _botones():
     q = _q()
     return {
@@ -242,6 +254,7 @@ TECLA_CMD = 55
 TECLA_CTRL = 59
 TECLA_F11 = 103
 TECLA_Q = 12
+TECLAS_MOD = {"ctrl": 59, "alt": 58, "shift": 56, "cmd": 55}
 
 
 def pulsar(codigo, flags=0):
@@ -258,6 +271,30 @@ def _mod(codigo, abajo, flags):
     ev = q.CGEventCreateKeyboardEvent(None, codigo, abajo)
     q.CGEventSetFlags(ev, flags if abajo else 0)
     _post(ev)
+
+
+def modificador(nombre, abajo, activos=()):
+    """Mantiene o suelta una tecla modificadora con los flags actuales de Quartz."""
+    q = _q()
+    codigo = TECLAS_MOD[nombre]
+    flags = flags_modificadores(activos)
+    ev = q.CGEventCreateKeyboardEvent(None, codigo, bool(abajo))
+    q.CGEventSetFlags(ev, flags)
+    _post(ev)
+
+
+def flags_modificadores(activos=()):
+    q = _q()
+    mascaras = {
+        "ctrl": q.kCGEventFlagMaskControl,
+        "alt": q.kCGEventFlagMaskAlternate,
+        "shift": q.kCGEventFlagMaskShift,
+        "cmd": q.kCGEventFlagMaskCommand,
+    }
+    flags = 0
+    for nombre in activos:
+        flags |= mascaras.get(nombre, 0)
+    return flags
 
 
 def combo(nombre):

@@ -1,6 +1,7 @@
 import os
 import sys
 import time
+import atexit
 import hmac
 import ctypes
 import json
@@ -18,8 +19,11 @@ import platform
 import subprocess
 import xml.etree.ElementTree as ET
 import urllib.request
+from urllib.parse import urlsplit
 import psutil
+import refrigeracion
 from flask import Flask, jsonify, request, Response, send_from_directory
+import idiomas
 
 # Carpeta de datos (PIN, botones, registro). Con el .exe se fija desde fuera;
 # con "py app.py" es la carpeta donde esta este archivo.
@@ -224,17 +228,47 @@ def comprobar_pin(datos):
     return jsonify(ok=False, msg="PIN incorrecto"), 403
 
 TOKENS = {}
+TOKENS_DESCARGA = {}
 
 def nuevo_token(minutos=30):
     t = secrets.token_hex(16)
     TOKENS[t] = [time.time() + minutos * 60, minutos * 60]
     return t
 
+def limpiar_tokens_descarga(ahora=None):
+    ahora = time.time() if ahora is None else ahora
+    for k in [k for k, v in TOKENS_DESCARGA.items() if v["vence"] <= ahora]:
+        TOKENS_DESCARGA.pop(k, None)
+
+def nuevo_token_descarga(nombre):
+    ahora = time.time()
+    limpiar_tokens_descarga(ahora)
+    t = secrets.token_urlsafe(32)
+    TOKENS_DESCARGA[t] = {
+        "vence": ahora + 60,
+        "nombre": nombre,
+        "ip": request.remote_addr or "",
+        "sesion": request.headers.get("X-Token", ""),
+    }
+    return t
+
+def consumir_token_descarga(token, nombre):
+    limpiar_tokens_descarga()
+    registro = TOKENS_DESCARGA.pop(str(token or ""), None)
+    if not registro or registro["vence"] <= time.time():
+        return False
+    if registro["ip"] != (request.remote_addr or ""):
+        return False
+    sesion = TOKENS.get(registro["sesion"])
+    if not sesion or sesion[0] <= time.time():
+        return False
+    return hmac.compare_digest(registro["nombre"].encode("utf-8"), str(nombre).encode("utf-8"))
+
 def token_valido():
     ahora = time.time()
     for k in [k for k, v in TOKENS.items() if v[0] < ahora]:
         del TOKENS[k]
-    t = request.headers.get("X-Token", "") or request.args.get("t", "")
+    t = request.headers.get("X-Token", "")
     if t in TOKENS:
         TOKENS[t][0] = ahora + TOKENS[t][1]
         return True
@@ -291,12 +325,76 @@ TECLAS_VK = {
     "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
 }
 COMBOS = {"alt_tab": [0x12, 0x09], "win_d": [0x5B, 0x44]}
+MODIFICADORES = {
+    "ctrl": {"win": 0x11, "mac": "ctrl"},
+    "alt": {"win": 0x12, "mac": "alt"},
+    "shift": {"win": 0x10, "mac": "shift"},
+    "cmdwin": {"win": 0x5B, "mac": "cmd"},
+}
+MODS_PULSADOS = {}
+MODS_LOCK = threading.RLock()
+MODS_TIMEOUT = 30
 if ES_MAC:
     TECLAS_VK = dict(mac.TECLAS)
 
+def _mod_flags_mac(excluir=None, incluir=None):
+    activos = [nombre for nombre in MODS_PULSADOS if nombre != excluir]
+    if incluir and incluir not in activos:
+        activos.append(incluir)
+    return [MODIFICADORES[nombre]["mac"] for nombre in activos]
+
+def _mod_evento(nombre, abajo):
+    if ES_MAC:
+        mac.modificador(MODIFICADORES[nombre]["mac"], abajo,
+                        _mod_flags_mac(excluir=None if abajo else nombre, incluir=nombre if abajo else None))
+    else:
+        u32().keybd_event(MODIFICADORES[nombre]["win"], 0, 0 if abajo else 2, 0)
+
+def _liberar_modificador(nombre, sesion=None):
+    with MODS_LOCK:
+        estado = MODS_PULSADOS.get(nombre)
+        if not estado or (sesion and estado["sesion"] != sesion):
+            return
+        MODS_PULSADOS.pop(nombre, None)
+        timer = estado.get("timer")
+        if timer:
+            timer.cancel()
+        try:
+            _mod_evento(nombre, False)
+        except Exception:
+            pass
+
+def liberar_modificadores(sesion=None):
+    with MODS_LOCK:
+        nombres = [n for n, e in MODS_PULSADOS.items() if not sesion or e["sesion"] == sesion]
+    for nombre in nombres:
+        _liberar_modificador(nombre, sesion)
+
+def _soltar_modificador_caducado(nombre, sesion):
+    _liberar_modificador(nombre, sesion)
+
+def poner_modificador(nombre, abajo, sesion):
+    if nombre not in MODIFICADORES:
+        return False
+    with MODS_LOCK:
+        actual = MODS_PULSADOS.get(nombre)
+        if abajo:
+            if actual:
+                _liberar_modificador(nombre)
+            _mod_evento(nombre, True)
+            timer = threading.Timer(MODS_TIMEOUT, _soltar_modificador_caducado, (nombre, sesion))
+            timer.daemon = True
+            MODS_PULSADOS[nombre] = {"sesion": sesion, "timer": timer}
+            timer.start()
+        else:
+            _liberar_modificador(nombre, sesion)
+    return True
+
+atexit.register(liberar_modificadores)
+
 def pulsar_vk(vk):
     if ES_MAC:
-        mac.pulsar(vk)
+        mac.pulsar(vk, mac.flags_modificadores(_mod_flags_mac()))
         return
     u = u32()
     u.keybd_event(vk, 0, 0, 0)
@@ -646,7 +744,9 @@ if ES_MAC:
 
 app = Flask(__name__)
 
-RUTAS_LIBRES = {"/api/pin_estado", "/api/sesion", "/api/pin_crear", "/api/emparejar"}
+# /api/descargar no usa la sesion en URL: valida su token efimero de un solo uso.
+RUTAS_LIBRES = {"/api/pin_estado", "/api/sesion", "/api/pin_crear", "/api/emparejar", "/api/descargar",
+                "/api/pin_olvidado"}
 
 # Solo se atiende a este PC, a Tailscale y a la red local. Si alguien abriera el
 # puerto en el router por error, las conexiones desde Internet se rechazan igual.
@@ -677,6 +777,14 @@ def es_local():
     ip = _ip(request.remote_addr)
     return ip is not None and ip.is_loopback
 
+def host_es_local():
+    try:
+        host = (urlsplit("//" + request.host).hostname or "").lower().rstrip(".")
+    except Exception:
+        return False
+    ip = _ip(host)
+    return host == "localhost" or (ip is not None and ip.is_loopback)
+
 # Para crear el PRIMER codigo desde el movil hace falta este numero, que solo
 # se ve en el PC (ventana de PanelPC.exe o consola). Asi nadie se te adelanta.
 CODIGO_EMPAREJAR = "%06d" % secrets.randbelow(1000000)
@@ -687,7 +795,15 @@ def exigir_token():
     if not ip_permitida(request.remote_addr):
         registrar_poco("IP_RECHAZADA", str(request.remote_addr), 60)
         return Response("Acceso no permitido", status=403)
+    # Contra "DNS rebinding": lo que llega desde este mismo ordenador debe venir
+    # con un nombre local; una web ajena que apunte su dominio a 127.0.0.1 no entra.
+    if es_local():
+        nombre = (request.host or "").rsplit(":", 1)[0].strip("[]").lower() if not (request.host or "").startswith("[") \
+            else (request.host or "").split("]")[0].strip("[").lower()
+        if nombre not in ("127.0.0.1", "localhost", "::1"):
+            return Response("Acceso no permitido", status=403)
     if request.path.startswith("/api/") and request.path not in RUTAS_LIBRES and not token_valido():
+        liberar_modificadores(request.headers.get("X-Token", ""))
         return sin_token()
 
 app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024 * 1024
@@ -700,13 +816,17 @@ PAGE = """
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Panel PC</title>
+<title>HocicoOS</title>
 <style>
   body { background:#0b0b12; color:#eee; font-family:sans-serif; margin:0; padding:12px; }
   h1 { font-size:18px; color:#00ffaa; letter-spacing:2px; margin:4px 0 12px 0; }
   .tabs { display:flex; gap:6px; margin-bottom:12px; }
   .tab { flex:1; background:#14141f; color:#8888aa; border:1px solid #23233a; border-radius:10px; padding:10px 2px; font-size:12px; letter-spacing:1px; }
   .tab.on { color:#00ffaa; border-color:#00ffaa; }
+  .estado-conexion { display:flex; flex-wrap:wrap; gap:5px; align-items:center; background:#14141f; border:1px solid #23233a; border-radius:9px; color:#8888aa; padding:7px 10px; margin:-4px 0 10px 0; font-size:12px; }
+  .estado-conexion.off { background:#3a1218; border-color:#ff5252; color:#ffb1b1; }
+  #sin_conexion { color:#ff7b82; font-weight:bold; }
+  #ultimo_dato { color:#b0b0d0; font-variant-numeric:tabular-nums; }
   .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px; }
   .tile { background:#14141f; border:1px solid #23233a; border-radius:12px; padding:10px 12px; }
   .label { font-size:12px; color:#8888aa; letter-spacing:1px; }
@@ -717,6 +837,20 @@ PAGE = """
   canvas { width:100%; height:90px; display:block; margin-top:6px; }
   #buscar { width:100%; box-sizing:border-box; background:#14141f; color:#fff; border:1px solid #00ffaa; border-radius:10px; padding:12px; font-size:16px; margin-bottom:10px; outline:none; }
   .orden { display:flex; gap:8px; margin-bottom:10px; }
+  .turbo { width:100%; border:0; border-radius:16px; padding:16px; margin:4px 0 10px; font-size:18px; font-weight:800;
+           color:#00131a; background:linear-gradient(135deg,#40c4ff,#18ffff); box-shadow:0 6px 22px rgba(24,255,255,.25); cursor:pointer; }
+  .turbo .copo { display:inline-block; }
+  .turbo.on { color:#fff; background:linear-gradient(135deg,#0091ea,#00b8d4); animation:turboLatido 1.6s ease-in-out infinite; }
+  .turbo.on .copo { animation:turboGiro 2.4s linear infinite; }
+  @keyframes turboLatido { 50% { box-shadow:0 0 0 6px rgba(24,255,255,.18), 0 6px 26px rgba(24,255,255,.45); } }
+  @keyframes turboGiro { to { transform:rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .turbo.on, .turbo.on .copo { animation:none; } }
+  .vbar { height:8px; border-radius:4px; background:rgba(127,127,160,.25); overflow:hidden; margin-top:4px; }
+  .vbar i { display:block; height:100%; background:linear-gradient(90deg,#40c4ff,#18ffff); border-radius:4px; transition:width .6s; }
+  #soltar { position:fixed; inset:0; z-index:9998; display:none; align-items:center; justify-content:center;
+            background:rgba(0,10,20,.72); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px); pointer-events:none; }
+  #soltar.on { display:flex; }
+  #soltar div { border:3px dashed #18ffff; border-radius:22px; padding:34px 30px; color:#e0f7fa; font-size:20px; font-weight:700; text-align:center; }
   .orden button { flex:1; background:#14141f; color:#8888aa; border:1px solid #23233a; border-radius:8px; padding:8px; font-size:13px; }
   .orden button.on { color:#ffd740; border-color:#ffd740; }
   .fila { display:flex; align-items:center; gap:8px; background:#14141f; border:1px solid #23233a; border-radius:10px; padding:8px 10px; margin-bottom:6px; }
@@ -791,7 +925,27 @@ PAGE = """
   .btn.peq { font-size:13px; padding:14px 2px; letter-spacing:0; }
   .btn.on { border-color:#ff5252; color:#ff8a8a; }
   #pad { position:relative; overflow:hidden; height:240px; background:#14141f center/contain no-repeat; border:1px solid #00ffaa; border-radius:12px; touch-action:none; user-select:none; -webkit-user-select:none; display:flex; align-items:center; justify-content:center; color:#555577; font-size:13px; text-align:center; padding:10px; box-sizing:border-box; }
+  #rem_stage { position:absolute; inset:0; transform-origin:center center; pointer-events:none; }
   #vim, #vim2 { display:none; position:absolute; left:0; top:0; width:100%; height:100%; object-fit:contain; pointer-events:none; border-radius:11px; }
+  #pad_txt { position:relative; z-index:3; pointer-events:none; }
+  #pad:fullscreen { width:100vw; height:100vh; min-height:100vh; border:0; border-radius:0; background:#050509; }
+  #pad:fullscreen #rem_stage { border-radius:0; }
+  #pad:fullscreen #vim, #pad:fullscreen #vim2 { border-radius:0; }
+  #pad:-webkit-full-screen { width:100vw; height:100vh; min-height:100vh; border:0; border-radius:0; background:#050509; }
+  #pad:-webkit-full-screen #rem_stage { border-radius:0; }
+  #pad:-webkit-full-screen #vim, #pad:-webkit-full-screen #vim2 { border-radius:0; }
+  #b_salir_completa { display:none; position:absolute; z-index:5; right:12px; top:12px; width:42px; height:42px; padding:0; border:0; border-radius:50%; background:rgba(0,0,0,.72); color:#fff; font-size:26px; }
+  #pad:fullscreen #b_salir_completa { display:block; }
+  #pad:-webkit-full-screen #b_salir_completa { display:block; }
+  #pad.pad-completa { position:fixed; inset:0; z-index:9999; width:100vw; height:100vh; height:100dvh; min-height:0; border:0; border-radius:0; background:#050509; padding:0; }
+  #pad.pad-completa #rem_stage, #pad.pad-completa #vim, #pad.pad-completa #vim2 { border-radius:0; }
+  #pad.pad-completa #b_salir_completa { display:block; top:calc(env(safe-area-inset-top, 0px) + 12px); right:calc(env(safe-area-inset-right, 0px) + 12px); }
+  body.con-pad-completa { overflow:hidden; }
+  .rem-tools { display:flex; flex-wrap:wrap; gap:7px; align-items:center; margin:8px 0; }
+  .rem-tools .ed { flex:1; min-width:130px; }
+  .rem-tools select { flex:1; min-width:120px; width:auto; margin:0; }
+  .rem-rate { color:#aaa; font-size:12px; min-width:94px; text-align:right; }
+  .mod-key.on { color:#00131a !important; background:#18ffff !important; border-color:#18ffff !important; }
   .entrada { width:100%; box-sizing:border-box; background:#14141f; color:#fff; border:1px solid #23233a; border-radius:10px; padding:12px; font-size:16px; margin-bottom:8px; outline:none; }
   #salida { display:none; background:#0b0b12; border:1px solid #23233a; border-radius:8px; padding:10px; margin-top:8px; font-size:12px; white-space:pre-wrap; max-height:200px; overflow:auto; color:#cfd8dc; }
   #alerta { display:none; position:fixed; top:10px; left:12px; right:12px; background:#5a1a00; border:2px solid #ff9100; border-radius:12px; padding:12px; z-index:12; text-align:center; font-weight:bold; font-size:14px; }
@@ -850,12 +1004,81 @@ PAGE = """
   #menu .mswitch.on i { background:var(--ac); border-color:var(--ac); }
   #menu .mswitch.on i::after { left:22px; }
   #menu .mbtn { width:100%; background:var(--card); border:var(--bord); border-radius:16px; color:var(--ac); padding:14px; font-size:14px; font-weight:600; margin-top:8px; }
+  #idioma_inicio { display:none; position:fixed; inset:0; z-index:35; background:#0b0b12; color:#eee; align-items:center; justify-content:center; padding:22px; box-sizing:border-box; }
+  #idioma_inicio .caja { width:100%; max-width:380px; text-align:center; }
+  #idioma_inicio h2 { color:#00ffaa; font-size:22px; }
+  #idioma_inicio p { color:#aaa; line-height:1.5; }
+  #idioma_inicio select, #idioma_inicio button { width:100%; margin-top:10px; }
+  #idioma_inicio button { background:#00ffaa; color:#0b0b12; border:0; border-radius:10px; padding:14px; font-weight:bold; font-size:16px; }
+  #arranque { display:none; position:fixed; inset:0; z-index:80; background:#0b0b12; color:#eee; align-items:center; justify-content:center; opacity:1; transition:opacity .28s ease; pointer-events:none; }
+  html.hocico-arranque #arranque { display:flex; animation:arranqueDesvanece 1.5s ease-out forwards; }
+  #arranque.fin { opacity:0; }
+  #arranque .a-caja { text-align:center; width:100%; padding:16px; box-sizing:border-box; }
+  #arranque svg { width:min(82vw, 340px); height:auto; overflow:visible; }
+  #arranque .a-nombre { margin-top:2px; color:#00ffaa; font-size:22px; font-weight:800; letter-spacing:2px; }
+  #arranque .a-texto { margin-top:6px; color:#ffd740; font-size:14px; font-weight:800; letter-spacing:1px; }
+  #arranque .pc { transform-box:view-box; animation:pcBrinco 1.3s ease-in-out 1; }
+  #arranque .pc-pantalla { animation:pcArranca 1.3s ease-out forwards; }
+  #arranque .pc-graficos { opacity:0; animation:pcGraficos 1.3s ease-out forwards; }
+  #arranque .pc-luz { animation:pcLuz 1.3s ease-out infinite; }
+  #arranque .perrito { transform-box:view-box; transform-origin:63px 121px; animation:perreteBrio 1.3s ease-in-out 1; }
+  #arranque .cola { transform-box:view-box; transform-origin:27px 135px; animation:colaBrava 1.3s ease-in-out 1; }
+  #arranque .pata { transform-box:view-box; transform-origin:84px 111px; animation:patazo 1.3s cubic-bezier(.3,.8,.25,1) 1; }
+  #arranque .chispas, #arranque .vapor { opacity:0; animation:chispas 1.3s ease-out 1; }
+  @keyframes patazo {
+    0%, 10%, 32%, 53%, 75%, 100% { transform:translate(0,0) rotate(0); }
+    16%, 22%, 40%, 47%, 62%, 69% { transform:translate(23px,15px) rotate(10deg); }
+  }
+  @keyframes pcArranca {
+    0%, 55% { fill:#091117; filter:none; }
+    68%, 100% { fill:#10352f; filter:drop-shadow(0 0 9px rgba(0,255,170,.55)); }
+  }
+  @keyframes pcGraficos { 0%, 62% { opacity:0; } 75%, 100% { opacity:1; } }
+  @keyframes pcLuz { 0%, 60% { fill:#ff5252; } 68%, 100% { fill:#00ffaa; } }
+  @keyframes chispas { 0%, 36% { opacity:0; transform:scale(.6); } 48% { opacity:1; transform:scale(1.15); } 68%, 100% { opacity:0; transform:scale(1.35); } }
+  @keyframes pcBrinco {
+    0%, 10%, 32%, 53%, 75%, 100% { transform:translateX(0) rotate(0); }
+    16%, 22%, 40%, 47%, 62%, 69% { transform:translateX(2px) rotate(1deg); }
+  }
+  @keyframes perreteBrio {
+    0%, 10%, 32%, 53%, 75%, 100% { transform:translateY(0) rotate(0); }
+    16%, 22%, 40%, 47%, 62%, 69% { transform:translateY(-3px) rotate(-2deg); }
+  }
+  @keyframes colaBrava {
+    0%, 10%, 32%, 53%, 75%, 100% { transform:rotate(0); }
+    16%, 22%, 40%, 47%, 62%, 69% { transform:rotate(22deg); }
+  }
+  @keyframes arranqueDesvanece { 0%, 78% { opacity:1; } 100% { opacity:0; } }
+  @media (min-width: 1000px) {
+    body, body.t { max-width:1500px; margin:0 auto; padding:24px 32px 38px; }
+    .cabecera { margin:2px 0 20px; }
+    .cabecera h1 { font-size:26px; }
+    .tabs { max-width:740px; gap:10px; margin-bottom:22px; }
+    .tab, body.t .tab { font-size:14px; padding:12px 18px; border-radius:12px; }
+    #v_rend #vista_home { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(320px,.8fr); gap:14px; align-items:start; }
+    #v_rend #vista_home > .grid { grid-column:1; grid-row:1 / span 2; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:0; }
+    #v_rend #vista_home > .tile:nth-child(2) { grid-column:2; grid-row:1; margin:0 !important; }
+    #v_rend #vista_home > .tile:nth-child(3) { grid-column:2; grid-row:2; margin:0 !important; }
+    #v_rend #vista_home > .tile:nth-child(4) { grid-column:1 / -1; grid-row:3; margin:0 !important; }
+    #v_rend #vista_home .value { font-size:30px; }
+    #d_cpu .grid, #d_bat .grid, #d_gpu .grid { grid-template-columns:repeat(4,minmax(0,1fr)); }
+    #pad { height:min(62vh,560px); min-height:360px; }
+    #relleno { height:32px !important; }
+    #menu { max-width:400px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #arranque, #arranque * { animation:none !important; transition:none !important; }
+  }
 
   body.t { background:var(--bg); color:var(--tx); font-family:var(--font); padding:14px; -webkit-font-smoothing:antialiased; }
   body.t h1 { font-size:var(--h1s); font-weight:700; letter-spacing:var(--h1ls); color:var(--h1c); text-transform:var(--up); }
   body.t .btn, body.t .ed, body.t .tab, body.t .orden button, body.t .lanz .btn, body.t #setup button { text-transform:var(--up); letter-spacing:var(--ls); }
   body.t .label, body.t .titulo { text-transform:var(--upl); }
   body.t .tabs { background:var(--segbg); border-radius:var(--rb); padding:3px; gap:2px; border:var(--bord); }
+  body.t .estado-conexion { background:var(--card); border:var(--bord); border-radius:var(--rs); color:var(--mu); }
+  body.t .estado-conexion.off { background:var(--alertbg); border-color:var(--bad); color:var(--tx); }
+  body.t #sin_conexion { color:var(--bad); }
+  body.t #ultimo_dato { color:var(--tx); }
   body.t .tab { background:transparent; border:none; border-radius:var(--rs); color:var(--mu); font-size:13px; font-weight:600; padding:9px 2px; }
   body.t .tab.on { background:var(--seg); color:var(--segtx); box-shadow:var(--glow); }
   body.t .grid { gap:12px; margin-bottom:12px; }
@@ -952,6 +1175,51 @@ PAGE = """
   body.aura h1 { background:linear-gradient(90deg,#ff2bd6,#7a5cff,#00e5ff); -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; color:transparent; }
   body.titanio .tile, body.titanio .chart, body.titanio .grupo, body.titanio .btn { background-image:linear-gradient(180deg,#f8f9fb,#dfe3e9); }
 
+  /* Temas nativos: solo en iPhone/iPad. Sin neones, con la jerarquia de Ajustes. */
+  body.nativo-claro { --bg:#f2f2f7; --card:#ffffff; --card2:#e5e5ea; --tx:#000000; --mu:#6c6c70; --mu2:#3c3c43; --ac:#007aff; --act:#ffffff; --sp:#c6c6c8; --seg:#ffffff; --segtx:#000000; --segbg:#e3e3e8; --bad:#ff3b30; --warn:#ff9500; --ok:#34c759; --r:12px; --rb:10px; --rs:10px; --bord:none; --up:none; --upl:uppercase; --ls:0; --font:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif; --h1s:34px; --h1ls:-0.5px; --h1c:#000000; --sh:none; --glow:none; --btx:#007aff; --lanz:#007aff; --fabsh:none; --over:rgba(242,242,247,0.94); --alertbg:#ffe5e2; --c-green:#34c759; --c-lime:#5ac8fa; --c-purple:#af52de; --c-blue:#007aff; --c-orange:#ff9500; --c-yellow:#ffcc00; --c-white:#000000; }
+  body.nativo-oscuro { --bg:#000000; --card:#1c1c1e; --card2:#2c2c2e; --tx:#ffffff; --mu:#8e8e93; --mu2:#aeaeb2; --ac:#0a84ff; --act:#ffffff; --sp:#38383a; --seg:#636366; --segtx:#ffffff; --segbg:#1c1c1e; --bad:#ff453a; --warn:#ff9f0a; --ok:#30d158; --r:12px; --rb:10px; --rs:10px; --bord:none; --up:none; --upl:uppercase; --ls:0; --font:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif; --h1s:34px; --h1ls:-0.5px; --h1c:#ffffff; --sh:none; --glow:none; --btx:#0a84ff; --lanz:#0a84ff; --fabsh:none; --over:rgba(28,28,30,0.94); --alertbg:#3a1d1a; --c-green:#30d158; --c-lime:#64d2ff; --c-purple:#bf5af2; --c-blue:#0a84ff; --c-orange:#ff9f0a; --c-yellow:#ffd60a; --c-white:#ffffff; }
+  body.nativo-claro, body.nativo-oscuro { -webkit-font-smoothing:antialiased; }
+  body.nativo-claro .tabs, body.nativo-oscuro .tabs { background:var(--segbg); border:none; border-radius:9px; padding:2px; gap:0; }
+  body.nativo-claro .tab, body.nativo-oscuro .tab { background:transparent; border:none; border-radius:7px; box-shadow:none; font-size:13px; font-weight:600; letter-spacing:0; text-transform:none; }
+  body.nativo-claro .tab.on, body.nativo-oscuro .tab.on { background:var(--seg); color:var(--segtx); box-shadow:0 3px 8px rgba(0,0,0,0.12), 0 1px 1px rgba(0,0,0,0.04); }
+  body.nativo-claro .tile, body.nativo-oscuro .tile, body.nativo-claro .chart, body.nativo-oscuro .chart, body.nativo-claro .grupo, body.nativo-oscuro .grupo, body.nativo-claro .fila, body.nativo-oscuro .fila, body.nativo-claro #panel_add, body.nativo-oscuro #panel_add, body.nativo-claro .aviso, body.nativo-oscuro .aviso { border-radius:12px; box-shadow:none; }
+  body.nativo-claro .value, body.nativo-oscuro .value { font-weight:600; letter-spacing:-0.8px; }
+  body.nativo-claro .grupo .dato, body.nativo-oscuro .grupo .dato { border-top:0.5px solid var(--sp); padding:8px 0; }
+  body.nativo-claro .grupo .dato:first-child, body.nativo-oscuro .grupo .dato:first-child { border-top:none; }
+  body.nativo-claro .btn, body.nativo-oscuro .btn { box-shadow:none; border-radius:12px; font-weight:500; }
+  body.nativo-claro #menu .mswitch i, body.nativo-oscuro #menu .mswitch i { border:none; background:var(--card2); }
+  body.nativo-claro #menu .mswitch.on i, body.nativo-oscuro #menu .mswitch.on i { background:#34c759; }
+  body.nativo-claro #menu .mbtn, body.nativo-oscuro #menu .mbtn { font-weight:400; border-radius:12px; }
+  body.nativo-claro #menu .tema, body.nativo-oscuro #menu .tema { border-radius:12px; }
+  body.nativo-claro #menu .msec, body.nativo-oscuro #menu .msec { letter-spacing:0; font-size:12px; }
+  body.nativo-claro #menu .mcaja, body.nativo-oscuro #menu .mcaja, body.nativo-claro #menu .mrow, body.nativo-oscuro #menu .mrow { border-radius:12px; }
+  body.nativo-claro #buscar, body.nativo-oscuro #buscar, body.nativo-claro .entrada, body.nativo-oscuro .entrada { border:none; border-radius:10px; background:var(--card2); }
+  body.nativo-claro .fila, body.nativo-oscuro .fila { border-radius:0; border:none; border-bottom:0.5px solid var(--sp); margin-bottom:0; }
+  body.nativo-claro .fila:first-child, body.nativo-oscuro .fila:first-child { border-radius:12px 12px 0 0; }
+  body.nativo-claro .fila:last-child, body.nativo-oscuro .fila:last-child { border-radius:0 0 12px 12px; border-bottom:none; }
+  body.nativo-claro #pad, body.nativo-oscuro #pad { border:none; border-radius:12px; background-color:#000; }
+  body.nativo-claro #toast, body.nativo-oscuro #toast { background:rgba(0,0,0,0.88); color:#fff; border:none; border-radius:20px; }
+  body.nativo-oscuro #toast { background:rgba(44,44,46,0.96); }
+  body.nativo-claro #fab, body.nativo-oscuro #fab { color:#fff; box-shadow:none; }
+  body.nativo-claro #demo_banda, body.nativo-oscuro #demo_banda { box-shadow:none; font-weight:600; letter-spacing:0; }
+  body.nativo-claro #setup h2, body.nativo-oscuro #setup h2, body.nativo-claro #bloqueo h2, body.nativo-oscuro #bloqueo h2 { text-transform:none; letter-spacing:-0.3px; font-size:22px; color:var(--tx); }
+  body.nativo-claro #setup input, body.nativo-oscuro #setup input, body.nativo-claro #bloqueo input, body.nativo-oscuro #bloqueo input { background:var(--card2); border:none; border-radius:10px; }
+  body.nativo-claro #setup button, body.nativo-oscuro #setup button, body.nativo-claro #bloqueo button, body.nativo-oscuro #bloqueo button { background:var(--ac); color:#fff; border-radius:12px; text-transform:none; font-weight:600; }
+  body.nativo-claro #bloqueo button.sec, body.nativo-oscuro #bloqueo button.sec { background:transparent; color:var(--ac); border:none; }
+  body.nativo-claro .dlg .caja, body.nativo-oscuro .dlg .caja { border-radius:14px; }
+  body.nativo-claro .tap:active, body.nativo-oscuro .tap:active { background:var(--card2); }
+  body.nativo-claro .x, body.nativo-oscuro .x { border:none; background:rgba(255,59,48,0.12); }
+  body.nativo-claro .orden button, body.nativo-oscuro .orden button { border:none; background:var(--card); }
+  body.nativo-claro .orden button.on, body.nativo-oscuro .orden button.on { background:var(--seg); color:var(--segtx); }
+  body.nativo-claro #menu, body.nativo-oscuro #menu { box-shadow:none; border-left:0.5px solid var(--sp); }
+  body.nativo-claro #menu .mtit, body.nativo-oscuro #menu .mtit { font-size:28px; letter-spacing:-0.5px; }
+  body.nativo-claro .estado-conexion, body.nativo-oscuro .estado-conexion { border:none; border-radius:10px; }
+  body.nativo-claro h1, body.nativo-oscuro h1 { padding-left:0; border:none; }
+  body.nativo-claro .cabecera .menu_btn, body.nativo-oscuro .cabecera .menu_btn { border-radius:50%; background:var(--card); color:var(--ac); border:none; }
+  body.nativo-claro .lanz .btn, body.nativo-oscuro .lanz .btn { color:var(--ac); }
+  body.nativo-claro .nuc .barra, body.nativo-oscuro .nuc .barra { background:var(--card2); border-radius:2px; }
+  body.nativo-claro .nuc .relleno, body.nativo-oscuro .nuc .relleno { background:var(--ac); border-radius:2px; }
+
   @keyframes par { 0% { opacity:1; } 50% { opacity:0; } 100% { opacity:1; } }
   #punto { display:inline-block; width:10px; height:10px; border-radius:50%; background:#44d17a; margin-left:10px; vertical-align:middle; box-shadow:0 0 6px rgba(68,209,122,0.8); transition:background 0.3s; }
   #punto.off { background:#ff5a5a; box-shadow:0 0 6px rgba(255,90,90,0.8); }
@@ -966,12 +1234,126 @@ PAGE = """
   #menu .acentos button.on { border-color:var(--tx); }
   #menu .acentos button.auto { background:var(--card); color:var(--tx); font-size:12px; width:auto; border-radius:17px; padding:0 14px; border:var(--bord); }
   #menu .acentos button.auto.on { border-color:var(--tx); }
+  /* Menu por categorias: lista principal + subpantallas. */
+  #menu .m-pc { background:var(--card); border:var(--bord); border-radius:16px; padding:12px 14px; margin-bottom:12px; }
+  #menu .m-pc .pc-l { font-size:11px; letter-spacing:0.4px; text-transform:uppercase; color:var(--mu); margin-bottom:3px; }
+  #menu .m-pc .pc-n { font-size:17px; font-weight:700; color:var(--tx); overflow-wrap:anywhere; }
+  #menu .m-pc .pc-ip { font-size:12px; color:var(--mu); margin-top:2px; overflow-wrap:anywhere; }
+  #menu .m-lista { background:var(--card); border:var(--bord); border-radius:16px; overflow:hidden; }
+  #menu .mcat { display:flex; align-items:center; gap:10px; width:100%; background:transparent; border:0; border-bottom:0.5px solid var(--sp); padding:13px 14px; color:var(--tx); text-align:left; font-size:15px; font-family:inherit; }
+  #menu .mcat:last-child { border-bottom:none; }
+  #menu .mcat:active { background:var(--card2); }
+  #menu .mcat .mcat-n { flex:1; min-width:0; font-weight:600; }
+  #menu .mcat .mcat-v { color:var(--mu); font-size:13px; max-width:46%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:right; }
+  #menu .mcat .mcat-f { color:var(--mu); font-size:18px; line-height:1; }
+  #menu .mcat.activa { color:var(--ac); }
+  #menu .mcat.activa .mcat-f { color:var(--ac); }
+  #menu .m-subcab { display:flex; align-items:center; gap:10px; margin:0 2px 12px; }
+  #menu .m-subcab h3 { margin:0; font-size:20px; color:var(--tx); letter-spacing:-0.3px; }
+  #menu .mvolver { background:var(--card); border:var(--bord); border-radius:50%; width:38px; height:38px; color:var(--ac); font-size:20px; line-height:1; padding:0; flex:none; }
+  #menu .mvista { display:none; }
+  #menu .mvista.activa { display:block; animation:m-vista-entra .2s ease-out; }
+  #menu .mvista.activa.atras { animation-name:m-vista-vuelve; }
+  @keyframes m-vista-entra { from { opacity:0; transform:translateX(22px); } to { opacity:1; transform:none; } }
+  @keyframes m-vista-vuelve { from { opacity:0; transform:translateX(-22px); } to { opacity:1; transform:none; } }
+  @media (prefers-reduced-motion: reduce) { #menu .mvista.activa, #menu .mvista.activa.atras { animation:none !important; } }
+  @media (max-width: 700px) { #menu.menusub .mcopy { display:none; } }
+  @media (min-width: 701px) {
+    #menu { width:min(780px, 94vw); max-width:none; display:grid; grid-template-columns:240px minmax(0,1fr); column-gap:18px; align-content:start; }
+    #menu .mcab { grid-column:1 / -1; }
+    #menu_vistas { grid-column:1 / -1; display:grid; grid-template-columns:240px minmax(0,1fr); column-gap:18px; align-items:start; }
+    #menu .mvista { display:none; }
+    #menu #menu_principal { display:block; }
+    #menu .mvista.activa { display:block; animation:none; }
+    #menu .mvolver { display:none; }
+    #menu .m-subcab h3 { font-size:24px; }
+    #menu .mcopy { grid-column:1; }
+    #menu .mcat { padding:12px 12px; font-size:14px; }
+  }
+  /* Movil en horizontal: recuadro remoto mas bajo y microfono arriba para no tapar nada */
+  @media (orientation: landscape) and (max-height: 500px) {
+    #pad { height:clamp(120px, 32dvh, 145px); min-height:0; }
+    #pad.pad-completa { height:100vh; height:100dvh; }
+    .rem-tools { gap:4px; margin:4px 0; }
+    #fab { top:calc(env(safe-area-inset-top, 0px) + 10px) !important; right:calc(env(safe-area-inset-right, 0px) + 68px) !important;
+           bottom:auto !important; left:auto !important; width:44px; height:44px; font-size:20px; }
+  }
 </style>
 </head>
 <body>
-  <script>(function () { var t = 'cristal-oscuro'; try { var g = localStorage.getItem('tema'); if (g) { t = g; } else if (localStorage.getItem('estilo') === 'neon') { t = 'game-green'; } } catch (e) {} document.body.className = (t === 'game-green') ? '' : ('t ' + t); })();</script>
+  <script>(function () { var t = 'cristal-oscuro'; try { var g = localStorage.getItem('tema'); var ios = /iPhone|iPad|iPod/.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); if ((g === 'nativo-claro' || g === 'nativo-oscuro') && !ios) g = null; if (g === 'auto') { t = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'cristal-claro' : 'cristal-oscuro'; } else if (g) { t = g; } else if (localStorage.getItem('estilo') === 'neon') { t = 'game-green'; } } catch (e) {} document.body.className = (t === 'game-green') ? '' : ('t ' + t); try { if (!window.matchMedia || !window.matchMedia('(prefers-reduced-motion: reduce)').matches) document.documentElement.classList.add('hocico-arranque'); } catch (e) {} })();</script>
+  <div id="arranque" role="status" aria-live="polite">
+    <div class="a-caja">
+      <svg viewBox="0 0 320 210" role="img" aria-label="Un collie enciende el ordenador">
+        <g class="pc">
+          <rect x="139" y="34" width="164" height="118" rx="11" fill="#171c26" stroke="#394154" stroke-width="4"/>
+          <rect class="pc-pantalla" x="148" y="43" width="146" height="99" rx="5" fill="#091117"/>
+          <g class="pc-graficos" fill="none" stroke="#00ffaa" stroke-width="3" stroke-linecap="round">
+            <path d="M164 119V99l13 8 14-29 13 22 14-13 13 21 15-37 18 24"/>
+            <path d="M163 129h114" opacity=".45"/>
+          </g>
+          <path d="M196 153h50l8 13h-66z" fill="#626b7d"/>
+          <path d="M178 167h87" stroke="#8791a3" stroke-width="5" stroke-linecap="round"/>
+          <circle class="pc-luz" cx="153" cy="139" r="4" fill="#ff5252"/>
+        </g>
+        <g class="perrito">
+          <path class="cola" d="M36 172C18 174 4 160 6 140c1-10 6-17 12-21c-2 9 0 19 6 27c5 7 12 11 20 12z" fill="#8f99a6"/>
+          <path class="cola" d="M10 124c-4 5-5 11-3 16c3-3 6-4 10-4c-3-4-5-8-7-12z" fill="#f4f2ec"/>
+          <path d="M26 186C18 152 28 120 52 109c20-9 42 0 48 26c6 26 2 48-8 53z" fill="#9aa4b1"/>
+          <path d="M43 76c-5 18 0 32 10 40l40 4c5-14 3-26-4-34z" fill="#9aa4b1"/>
+          <path d="M46 92c4 10 10 16 18 20c-4 1-6 4-6 6c8 2 18 0 26-2c6-2 8-6 6-10c-6-6-14-12-22-16z" fill="#f4f2ec"/>
+          <path d="M48 98c-3 6-2 12 3 16c3-4 3-10 1-15z" fill="#2c3038"/>
+          <path d="M34 150c6-6 14-5 17 1c2 6-4 11-11 10c-6 0-9-5-6-11z" fill="#2c3038"/>
+          <path d="M80 160c5-3 10 0 10 5s-6 7-10 5c-4-2-3-8 0-10z" fill="#2c3038"/>
+          <path d="M42 126c4-4 10-3 12 1c1 4-3 7-8 6c-4 0-6-3-4-7z" fill="#3a3f48"/>
+          <path d="M50 108c5 8 7 12 12 16c-5 2-6 6-3 9c-6 3-6 8-2 11c-5 4-4 9 1 12c-4 5-2 10 3 13c-3 5 0 9 6 10c6 2 12-3 14-8c6 1 9-4 8-9c5-1 7-6 5-11c4-2 5-7 2-11c3-3 2-8-2-11c2-5-1-9-6-10c-6-8-20-14-38-11z" fill="#f4f2ec"/>
+          <path d="M30 186c-2-6 2-10 8-10h12c6 0 8 6 6 10z" fill="#f4f2ec"/>
+          <path d="M40 58C40 43 55 34 70 36c15 2 24 14 28 27l16 21c3 5-1 12-8 12H82c-18 3-36-4-41-18z" fill="#9aa4b1"/>
+          <path d="M42 66c-2-12 6-22 18-24c-4 8-4 16 2 24c-6 6-14 6-20 0z" fill="#2c3038"/>
+          <path d="M84 44c7 2 11 8 13 15c-6 1-11-2-14-7z" fill="#2c3038"/>
+          <path d="M66 38c4 8 6 18 12 28c6 8 18 16 30 20c4 2 2 9-4 9H88c-8-6-14-16-18-28c-3-10-5-20-4-29z" fill="#f4f2ec"/>
+          <ellipse cx="60" cy="79" rx="7" ry="4.5" fill="#c9874a" opacity=".85"/>
+          <ellipse cx="72" cy="50" rx="3" ry="2" fill="#c9874a"/>
+          <path d="M45 54l-3-22 6 4 9 14z" fill="#2c3038"/>
+          <path d="M42 32l5 1 1 4z" fill="#1d2026"/>
+          <path d="M64 40L73 13l9 27z" fill="#9aa4b1"/>
+          <path d="M73 13l10 6-6 6z" fill="#2c3038"/>
+          <path d="M70 34l3-12 4 12z" fill="#e6b9a6" opacity=".7"/>
+          <path d="M66 55l15 6" fill="none" stroke="#1d2026" stroke-width="3.4" stroke-linecap="round"/>
+          <path d="M69 62c3-3 8-3 10 1c-3 3-7 3-10-1z" fill="#1d2026"/>
+          <circle cx="75.5" cy="61.6" r="1.1" fill="#fff"/>
+          <ellipse cx="111" cy="88" rx="5.4" ry="4.2" fill="#1d2026"/>
+          <path d="M92 95q8 5 16 0" fill="none" stroke="#1d2026" stroke-width="2.2" stroke-linecap="round"/>
+          <circle cx="64" cy="84" r="2.6" fill="#e99f92" opacity=".55"/>
+        </g>
+        <g class="vapor" fill="none" stroke="#ff9100" stroke-width="3" stroke-linecap="round">
+          <path d="M44 32q-5-7 1-12t1-9"/><path d="M58 27q-5-7 1-12t1-9"/>
+        </g>
+        <g class="pata">
+          <path d="M80 112Q104 114 127 126" fill="none" stroke="#9aa4b1" stroke-width="14" stroke-linecap="round"/>
+          <path d="M98 117Q112 120 127 126" fill="none" stroke="#f4f2ec" stroke-width="13" stroke-linecap="round"/>
+          <ellipse cx="130" cy="127" rx="10" ry="8" fill="#f4f2ec"/>
+          <path d="M126 121v5M131 120v5M136 122v4" stroke="#c9c6bd" stroke-width="1.6" stroke-linecap="round"/>
+        </g>
+        <g class="chispas" fill="#ffd740">
+          <path d="M157 122l3 8 8 3-8 3-3 8-3-8-8-3 8-3z"/>
+          <circle cx="174" cy="125" r="2.5"/><circle cx="164" cy="111" r="2"/>
+        </g>
+      </svg>
+      <div class="a-nombre">HocicoOS</div>
+      <div class="a-texto">¡A PATAZOS!</div>
+    </div>
+  </div>
+  <div id="idioma_inicio">
+    <div class="caja">
+      <h2>HocicoOS</h2>
+      <p id="idioma_inicio_titulo">Elige el idioma de la app</p>
+      <select class="entrada" id="idioma_inicio_sel"></select>
+      <button id="idioma_inicio_btn" onclick="confirmarIdiomaInicio()">Continuar</button>
+    </div>
+  </div>
   <div class="cabecera">
-    <h1><span id="titulo_pc">Panel PC</span><i id="punto" title="Conexion con el PC"></i></h1>
+    <h1><span id="titulo_pc">HocicoOS</span><i id="punto" title="Conexion con el PC"></i></h1>
     <button class="menu_btn" onclick="menuAbrir()">&#9776;</button>
   </div>
 
@@ -980,6 +1362,11 @@ PAGE = """
     <button class="tab" id="b_proc" onclick="mostrar('proc')">Procesos</button>
     <button class="tab" id="b_ctrl" onclick="mostrar('ctrl')">Control</button>
     <button class="tab" id="b_rem" onclick="mostrar('rem')">Remoto</button>
+  </div>
+  <div id="estado_conexion" class="estado-conexion" role="status" aria-live="polite">
+    <span id="sin_conexion" style="display:none">Sin conexion</span>
+    <span id="ultimo_dato_label">Ultimo dato recibido:</span>
+    <time id="ultimo_dato">Nunca</time>
   </div>
 
   <div id="v_rend">
@@ -1006,6 +1393,11 @@ PAGE = """
           <div class="value" id="bat" style="color:#69f0ae">..</div>
           <div class="sub" id="bat_sub">..</div>
           <canvas id="c_bat" class="mini"></canvas>
+        </div>
+        <div class="tile tap" id="t_refri" style="display:none;grid-column:1/-1" onclick="verDetalle('refri')">
+          <div class="label">Refrigeracion <span class="mas">Detalle &#8250;</span></div>
+          <div class="value" id="refri_modo" style="color:#40c4ff;font-size:22px">..</div>
+          <div class="sub" id="refri_sub">..</div>
         </div>
       </div>
       <div class="tile" style="margin-bottom:10px">
@@ -1067,6 +1459,51 @@ PAGE = """
       <div class="chart" id="db_w_caja"><div class="top"><span class="label">Vatios</span></div><canvas id="db_w"></canvas></div>
       <div class="aviso" id="bat_msg" style="display:none"></div>
       <div id="bat_datos"></div>
+    </div>
+
+    <div id="d_refri" style="display:none">
+      <div class="cab">
+        <button class="ed" onclick="volver()">&#8249; Volver</button>
+        <div class="titulo">Refrigeracion</div>
+      </div>
+      <button class="turbo" id="refri_turbo" onclick="refriTurbo()"><span class="copo">&#10052;</span> <span id="refri_turbo_txt">Turbo enfriar</span></button>
+      <div class="orden" id="refri_dur">
+        <button data-m="10" onclick="refriDuracion(10)">10 min</button>
+        <button data-m="30" class="on" onclick="refriDuracion(30)">30 min</button>
+        <button data-m="60" onclick="refriDuracion(60)">1 h</button>
+        <button data-m="0" onclick="refriDuracion(0)">Sin limite</button>
+      </div>
+      <div class="small" id="refri_estado" style="margin:-2px 0 10px"></div>
+      <div class="grid">
+        <div class="tile"><div class="label">Temperatura CPU</div><div class="value" id="dref_temp" style="color:#ff9100">..</div></div>
+        <div class="tile"><div class="label">Ventiladores</div><div class="value" id="dref_rpm" style="color:#40c4ff;font-size:22px">..</div></div>
+      </div>
+      <div class="chart"><div class="top"><span class="label">Temperatura (ultimos 10 min)</span></div><canvas id="dr_temp"></canvas></div>
+      <div class="chart" id="dr_rpm_caja"><div class="top"><span class="label">Ventiladores (rpm)</span></div><canvas id="dr_rpm"></canvas></div>
+      <div class="titulo">Ventiladores</div>
+      <div class="orden" id="refri_modos">
+        <button data-m="auto" onclick="refriModo('auto')">Automatico</button>
+        <button data-m="manual" onclick="refriModo('manual', { porcentaje: refriPct() })">Manual</button>
+        <button data-m="max" onclick="refriModo('max', { minutos: refriDur })">Maximo</button>
+      </div>
+      <div id="refri_manual" class="tile" style="display:none;margin-bottom:10px">
+        <div class="label">Velocidad manual <span id="refri_pct_v">60 %</span></div>
+        <input type="range" id="refri_pct" min="0" max="100" step="5" value="60" style="width:100%"
+               oninput="set('refri_pct_v', this.value + ' %')" onchange="refriModo('manual', { porcentaje: refriPct() })">
+      </div>
+      <div id="refri_lista"></div>
+      <div class="titulo">Guardian termico</div>
+      <div class="tile" style="margin-bottom:10px">
+        <label class="fila" style="gap:10px;align-items:center"><input type="checkbox" id="refri_guard" onchange="refriGuardian()">
+          <span>Activar Turbo enfriar solo si la CPU pasa de <b id="refri_umb_v">90</b> &deg;C y volver a automatico cuando se enfrie</span></label>
+        <input type="range" id="refri_umb" min="70" max="100" step="1" value="90" style="width:100%"
+               oninput="set('refri_umb_v', this.value)" onchange="refriGuardian()">
+      </div>
+      <div class="aviso" id="refri_msg" style="display:none"></div>
+      <button class="btn" id="refri_instalar" style="display:none;width:100%" onclick="refriInstalar()">Activar control de ventiladores en este Mac</button>
+      <div class="small" style="margin-top:10px">Al cerrar el panel, al acabarse el tiempo o si la CPU pasa de 95 &deg;C en manual, todo vuelve solo a lo seguro.</div>
+      <div class="titulo" style="margin-top:18px">Lo que mas calienta</div>
+      <div class="small" id="refri_procesos">Cargando...</div>
     </div>
 
     <div id="d_gpu" style="display:none">
@@ -1188,10 +1625,11 @@ PAGE = """
         <button class="btn peq" onclick="clipEnviar()">Enviar al PC</button>
         <button class="btn peq" onclick="clipTraer()">Traer del PC</button>
       </div>
-      <div class="titulo">Archivos</div>
+      <div class="titulo" id="arch_titulo">Archivos</div>
+      <div class="small" id="arch_ayuda_local" style="display:none;margin:-2px 0 8px">Lo que pongas aqui lo puedes bajar desde el movil, y lo que mandes desde el movil aparece aqui. Tambien puedes arrastrar archivos encima de la ventana.</div>
       <input type="file" id="arch_in" multiple style="display:none" onchange="archSubidos()">
       <div class="en">
-        <button class="btn peq" onclick="archSubir()">Subir al PC</button>
+        <button class="btn peq" id="arch_btn_subir" onclick="archSubir()">Subir al PC</button>
         <button class="btn peq" onclick="archListar()">Actualizar</button>
       </div>
       <div class="small" id="arch_prog" style="margin:6px 0"></div>
@@ -1215,7 +1653,16 @@ PAGE = """
       <div class="titulo">Pantalla y raton</div>
       <button class="ed" id="b_pant" onclick="togglePantalla()">Ver pantalla</button>
     </div>
-    <div id="pad"><img id="vim" alt=""><img id="vim2" alt=""><span id="pad_txt">Desliza para mover el raton. Toca para clic. Dos dedos: scroll (y toque con dos dedos = clic derecho).</span></div>
+    <div id="pad"><div id="rem_stage"><img id="vim" alt=""><img id="vim2" alt=""></div><span id="pad_txt">Desliza para mover el raton. Toca para clic. Dos dedos: scroll. Pellizca para ampliar y arrastra la imagen ampliada.</span><button id="b_salir_completa" onclick="alternarPantallaCompleta()" aria-label="Salir de pantalla completa">×</button></div>
+    <div class="rem-tools">
+      <button class="ed" id="b_pantalla_completa" onclick="alternarPantallaCompleta()">Pantalla completa</button>
+      <button class="ed" onclick="restablecerZoom()">Restablecer zoom</button>
+      <label class="small" for="calidad_remota">Calidad:</label>
+      <select class="entrada" id="calidad_remota" onchange="cambiarCalidadRemota(this.value)">
+        <option value="baja">Baja</option><option value="media" selected>Media</option><option value="alta">Alta</option>
+      </select>
+      <span class="rem-rate"><span id="rem_tasa">—</span> KB/s aprox.</span>
+    </div>
     <div class="botones" style="margin-top:8px">
       <button class="btn peq" onclick="raton('izq')">Clic</button>
       <button class="btn peq" onclick="raton('doble')">Doble</button>
@@ -1242,6 +1689,13 @@ PAGE = """
       <button class="btn peq" onclick="tecladoTecla('down')">&#9660;</button>
       <button class="btn peq" onclick="tecladoTecla('right')">&#9654;</button>
     </div>
+    <div class="titulo">Teclas modificadoras</div>
+    <div class="botones">
+      <button class="btn peq mod-key" data-mod="ctrl" onclick="alternarModificador('ctrl')">Ctrl</button>
+      <button class="btn peq mod-key" data-mod="alt" onclick="alternarModificador('alt')">Alt</button>
+      <button class="btn peq mod-key" data-mod="shift" onclick="alternarModificador('shift')">Mayus</button>
+      <button class="btn peq mod-key" data-mod="cmdwin" onclick="alternarModificador('cmdwin')">Cmd / Win</button>
+    </div>
     <div class="small" style="margin-top:6px">Algunos juegos con antitrampas pueden ignorar el raton y el teclado remotos.</div>
   </div>
 
@@ -1259,7 +1713,7 @@ PAGE = """
     <div class="caja">
       <h2>Crea tu codigo de seguridad</h2>
       <p>Te lo pediremos para cerrar programas, abrir accesos y apagar el PC. Entre 4 y 12 numeros.</p>
-      <p id="cod_txt" style="display:none">Primero escribe el <b>codigo de emparejamiento</b>: lo ves en la ventana de PanelPC del PC.</p>
+      <p id="cod_txt" style="display:none">Primero escribe el <b>codigo de emparejamiento</b>: lo ves en la ventana de HocicoOS del PC.</p>
       <input id="pin_cod" type="text" inputmode="numeric" maxlength="6" placeholder="Codigo de emparejamiento" autocomplete="off" style="display:none; font-size:16px; letter-spacing:2px">
       <input id="pin1" type="password" inputmode="numeric" maxlength="12" placeholder="Codigo" autocomplete="off">
       <input id="pin2" type="password" inputmode="numeric" maxlength="12" placeholder="Repite el codigo" autocomplete="off">
@@ -1302,6 +1756,7 @@ PAGE = """
       "apaga el PC", "reinicia el PC", "apaga el PC en 30 minutos", "bloquea el PC" (confirmacion y codigo). Di "cancela" para anular.<br><br>
       <b>Tus botones</b><br>
       "activa modo juego" (el nombre de un boton tuyo)<br><br>
+      <span id="voz_idioma_aviso">Los comandos de voz se procesan en español.</span><br><br>
       Puedes ver esto otra vez con el boton ?<br>
       <button class="btn peq" style="width:100%;margin-top:8px" onclick="cerrarTuto()">Entendido</button>
     </div>
@@ -1317,52 +1772,102 @@ PAGE = """
 
   <div id="menu_fondo" onclick="menuCerrar()"></div>
   <div id="menu">
-    <div class="mcab"><span class="mtit">Panel PC</span><button class="ed" onclick="menuCerrar()">Cerrar</button></div>
-    <div class="msec">Informacion de la app</div>
-    <div class="mcaja" id="menu_info"><div class="small" style="padding:10px 0">Cargando...</div></div>
-    <div class="msec">Personalizar</div>
-    <button class="mbtn" id="mbtn_nombre" style="margin-top:0" onclick="cambiarNombre()">Cambiar nombre del panel</button>
-    <div class="msub">Color de acento</div>
-    <div class="acentos" id="menu_acentos"></div>
-    <div class="msub">Tamano del texto</div>
-    <div class="opc" id="opc_zoom"></div>
-    <div class="msub">Actualizacion de datos</div>
-    <div class="opc" id="opc_ritmo"></div>
-    <button class="mswitch on" id="msw_vibra" style="margin-top:12px" onclick="toggleVibra()">
-      <span class="mt"><b>Vibracion al tocar</b><span>Un toque suave al pulsar los botones</span></span>
-      <i></i>
-    </button>
-    <div class="msub" id="vib_txt">Intensidad de la vibracion</div>
-    <input type="range" id="vib_rng" min="5" max="60" step="5" value="15" style="width:100%; accent-color:var(--ac)" oninput="vibMover(this.value)" onchange="vibFijar(this.value)">
-    <div class="msec">Asistente de voz</div>
-    <button class="mswitch on" id="msw_voz" onclick="toggleAsistente()">
-      <span class="mt"><b>Asistente de voz</b><span>Muestra el boton del microfono y deja dar ordenes con la voz</span></span>
-      <i></i>
-    </button>
-    <button class="mbtn" id="mbtn_ayuda" onclick="menuCerrar(); abrirVoz(); mostrarTuto()">Ver ayuda de voz</button>
-    <div class="msec">Seguridad</div>
-    <button class="mbtn" id="mbtn_pin" style="margin-top:0" onclick="menuPin()">Cambiar codigo de seguridad</button>
-    <button class="mbtn" id="mbtn_reg" onclick="verRegistro()">Ver registro de actividad</button>
-    <div class="mcaja" id="reg_lista" style="display:none;margin-top:8px"></div>
-    <div class="msub">Bloqueo automatico</div>
-    <div class="opc" id="opc_bloqueo"></div>
-    <div id="blq_huella" style="display:none">
-      <button class="mswitch" id="msw_huella" style="margin-top:12px" onclick="toggleHuella()">
-        <span class="mt"><b>Entrar con la huella</b><span>Usa la huella del movil en lugar del codigo</span></span>
-        <i></i>
-      </button>
-      <div class="msub">Pedir el codigo cada</div>
-      <div class="opc" id="opc_huellaDias"></div>
+    <div class="mcab"><span class="mtit">HocicoOS</span><button class="ed" onclick="menuCerrar()">Cerrar</button></div>
+    <div id="menu_vistas">
+      <section id="menu_principal" class="mvista activa">
+        <div class="m-pc">
+          <div class="pc-l">Este PC</div>
+          <div class="pc-n" id="menu_pc_nombre">HocicoOS</div>
+          <div class="pc-ip" id="menu_pc_ip">..</div>
+          <button class="mbtn" id="mbtn_copiar_direccion" style="margin-top:8px" onclick="copiarDireccion()" disabled>Copiar direccion</button>
+        </div>
+        <div class="m-lista">
+          <button class="mcat" id="cat_apariencia" onclick="menuIr('apariencia')"><span class="mcat-n">Apariencia</span><span class="mcat-v" id="mv_apariencia"></span><span class="mcat-f">&#8250;</span></button>
+          <button class="mcat" id="cat_idioma" onclick="menuIr('idioma')"><span class="mcat-n">Idioma</span><span class="mcat-v" id="mv_idioma"></span><span class="mcat-f">&#8250;</span></button>
+          <button class="mcat" id="cat_voz" onclick="menuIr('voz')"><span class="mcat-n">Voz y vibracion</span><span class="mcat-v" id="mv_voz"></span><span class="mcat-f">&#8250;</span></button>
+          <button class="mcat" id="cat_seguridad" onclick="menuIr('seguridad')"><span class="mcat-n">Seguridad</span><span class="mcat-v" id="mv_seguridad"></span><span class="mcat-f">&#8250;</span></button>
+          <button class="mcat" id="cat_conexion" onclick="menuIr('conexion')"><span class="mcat-n">Conexion</span><span class="mcat-v" id="mv_conexion"></span><span class="mcat-f">&#8250;</span></button>
+          <button class="mcat" id="cat_demo" onclick="menuIr('demo')"><span class="mcat-n">Modo demo</span><span class="mcat-v" id="mv_demo"></span><span class="mcat-f">&#8250;</span></button>
+          <button class="mcat" id="cat_acerca" onclick="menuIr('acerca')"><span class="mcat-n">Acerca de</span><span class="mcat-v" id="mv_acerca"></span><span class="mcat-f">&#8250;</span></button>
+        </div>
+      </section>
+
+      <section id="menu_apariencia" class="mvista">
+        <div class="m-subcab"><button class="mvolver" aria-label="Volver" onclick="menuVolver()">&#8249;</button><h3>Apariencia</h3></div>
+        <button class="mbtn" id="mbtn_nombre" style="margin-top:0" onclick="cambiarNombre()">Cambiar nombre del panel</button>
+        <div class="msub">Color de acento</div>
+        <div class="acentos" id="menu_acentos"></div>
+        <div class="msub">Tamano del texto</div>
+        <div class="opc" id="opc_zoom"></div>
+        <div class="msub">Actualizacion de datos</div>
+        <div class="opc" id="opc_ritmo"></div>
+        <div class="msub">Tema</div>
+        <button class="mbtn" id="mbtn_temas" style="margin-top:0;display:flex;justify-content:space-between" onclick="toggleTemas()"><span id="temas_nombre">Temas</span><span id="temas_flecha">&#9652;</span></button>
+        <div id="menu_temas" style="margin-top:8px"></div>
+      </section>
+
+      <section id="menu_idioma" class="mvista">
+        <div class="m-subcab"><button class="mvolver" aria-label="Volver" onclick="menuVolver()">&#8249;</button><h3>Idioma</h3></div>
+        <select class="entrada" id="idioma_menu" onchange="cambiarIdioma(this.value)" aria-label="Idioma"></select>
+      </section>
+
+      <section id="menu_voz" class="mvista">
+        <div class="m-subcab"><button class="mvolver" aria-label="Volver" onclick="menuVolver()">&#8249;</button><h3>Voz y vibracion</h3></div>
+        <button class="mswitch on" id="msw_voz" onclick="toggleAsistente()">
+          <span class="mt"><b>Asistente de voz</b><span>Muestra el boton del microfono y deja dar ordenes con la voz</span></span>
+          <i></i>
+        </button>
+        <button class="mbtn" id="mbtn_ayuda" onclick="menuCerrar(); abrirVoz(); mostrarTuto()">Ver ayuda de voz</button>
+        <button class="mswitch on" id="msw_vibra" style="margin-top:12px" onclick="toggleVibra()">
+          <span class="mt"><b>Vibracion al tocar</b><span>Un toque suave al pulsar los botones</span></span>
+          <i></i>
+        </button>
+        <div class="msub" id="vib_txt">Intensidad de la vibracion</div>
+        <input type="range" id="vib_rng" min="5" max="60" step="5" value="15" style="width:100%; accent-color:var(--ac)" oninput="vibMover(this.value)" onchange="vibFijar(this.value)">
+      </section>
+
+      <section id="menu_seguridad" class="mvista">
+        <div class="m-subcab"><button class="mvolver" aria-label="Volver" onclick="menuVolver()">&#8249;</button><h3>Seguridad</h3></div>
+        <button class="mbtn" id="mbtn_pin" style="margin-top:0" onclick="menuPin()">Cambiar codigo de seguridad</button>
+        <button class="mbtn" id="mbtn_revocar" onclick="cerrarTodasSesiones()">Cerrar todas las sesiones</button>
+        <button class="mbtn" id="mbtn_reg" onclick="verRegistro()">Ver registro de actividad</button>
+        <div class="mcaja" id="reg_lista" style="display:none;margin-top:8px"></div>
+        <div class="msub">Bloqueo automatico</div>
+        <div class="opc" id="opc_bloqueo"></div>
+        <div id="blq_huella" style="display:none">
+          <button class="mswitch" id="msw_huella" style="margin-top:12px" onclick="toggleHuella()">
+            <span class="mt"><b>Entrar con la huella</b><span>Usa la huella del movil en lugar del codigo</span></span>
+            <i></i>
+          </button>
+          <div class="msub">Pedir el codigo cada</div>
+          <div class="opc" id="opc_huellaDias"></div>
+        </div>
+        <button class="mbtn" onclick="bloquearAhora()">Bloquear ahora</button>
+        <button class="mbtn" id="mbtn_demo_recuperar" style="display:none" onclick="simularRecuperacionPinDemo()">Simular recuperacion de PIN (solo demo)</button>
+      </section>
+
+      <section id="menu_conexion" class="mvista">
+        <div class="m-subcab"><button class="mvolver" aria-label="Volver" onclick="menuVolver()">&#8249;</button><h3>Conexion</h3></div>
+        <div class="m-pc" style="margin-bottom:12px"><div class="pc-ip" id="con_ip" style="margin-top:0"></div></div>
+        <div class="msec" id="msec_con" style="display:none">Conexion</div>
+        <button class="mbtn" id="mbtn_pc" style="display:none;margin-top:0" onclick="menuCerrar(); PanelAndroid.cambiarPC()">Cambiar PC conectado</button>
+        <button class="mbtn" id="mbtn_qr" style="display:none" onclick="window.open('/vincular', '_blank')">Vincular un movil (codigo QR)</button>
+      </section>
+
+      <section id="menu_demo" class="mvista">
+        <div class="m-subcab"><button class="mvolver" aria-label="Volver" onclick="menuVolver()">&#8249;</button><h3>Modo demo</h3></div>
+        <button class="mbtn" id="mbtn_demo" style="margin-top:0" onclick="alternarDemo()">Probar el modo demo</button>
+        <div class="msub">Ensena la app con datos inventados, sin tocar ningun PC. Tambien funciona sin conexion desde la app del movil.</div>
+      </section>
+
+      <section id="menu_acerca" class="mvista">
+        <div class="m-subcab"><button class="mvolver" aria-label="Volver" onclick="menuVolver()">&#8249;</button><h3>Acerca de</h3></div>
+        <div class="mcaja" id="menu_info"><div class="small" style="padding:10px 0">Cargando...</div></div>
+        <div class="msub" id="aviso_version" style="display:none;margin-top:10px"></div>
+        <div class="small" style="margin-top:10px">Licencia PolyForm Noncommercial 1.0.0</div>
+      </section>
     </div>
-    <button class="mbtn" onclick="bloquearAhora()">Bloquear ahora</button>
-    <div class="msec" id="msec_con" style="display:none">Conexion</div>
-    <button class="mbtn" id="mbtn_pc" style="display:none;margin-top:0" onclick="menuCerrar(); PanelAndroid.cambiarPC()">Cambiar PC conectado</button>
-    <div class="msec">Modo demo</div>
-    <button class="mbtn" id="mbtn_demo" style="margin-top:0" onclick="alternarDemo()">Probar el modo demo</button>
-    <div class="msub">Ensena la app con datos inventados, sin tocar ningun PC. Tambien funciona sin conexion desde la app del movil.</div>
-    <button class="mbtn" id="mbtn_temas" style="margin-top:18px;display:flex;justify-content:space-between" onclick="toggleTemas()"><span id="temas_nombre">Temas</span><span id="temas_flecha">&#9662;</span></button>
-    <div id="menu_temas" style="display:none;margin-top:8px"></div>
-    <div class="mcopy">&copy; 2026 Tadas Gaska &middot; Panel PC<br>Licencia PolyForm Noncommercial 1.0.0</div>
+    <div class="mcopy">&copy; 2026 Tadas Gaska &middot; HocicoOS<br>Licencia PolyForm Noncommercial 1.0.0</div>
   </div>
   <div id="toast"></div>
 
@@ -1379,7 +1884,7 @@ PAGE = """
   const NL = String.fromCharCode(10);
   const T0 = Date.now();
   const S = {
-    vol: 45, mute: false, bat: 78, cur: [0.5, 0.5], prog: null,
+    vol: 45, mute: false, bat: 78, cur: [0.5, 0.5], prog: null, descargas: {}, modificadores: {},
     clip: 'Texto copiado en el PC (demo)',
     procesos: [
       ['chrome.exe', 14, 3.2, 1850], ['Spotify.exe', 6, 0.8, 420], ['Discord.exe', 5, 0.6, 390],
@@ -1425,7 +1930,12 @@ PAGE = """
       vram_used: r1(3.1 + gpu * 0.03), vram_total: 8.0, fan: Math.round(30 + gpu * 0.35), gpu_ok: true,
       cpu_temp: Math.round(48 + cpu * 0.35 + ruido(2)), cpu_watts: r1(9 + cpu * 0.45 + ruido(2)),
       net_down: Math.round(lim(1.8e6 + ola(17, 3) * 1.5e6 + ruido(6e5), 2e4, 9e6)), net_up: Math.round(lim(1.2e5 + ruido(8e4), 5e3, 9e5)),
-      bateria: bateria()
+      bateria: bateria(),
+      refri: (function () {
+        const R = S.refri || { modo: 'auto', hasta: 0, guardian: false, umbral: 90 };
+        return { disponible: true, modo: R.modo, quedan: R.hasta ? Math.max(0, Math.round((R.hasta - Date.now()) / 1000)) : 0,
+                 guardian: R.guardian, umbral: R.umbral, rpm: R.modo === 'auto' ? 2650 : 5900, aviso: '' };
+      })()
     };
   }
   function serie(base, amp, n) {
@@ -1443,7 +1953,7 @@ PAGE = """
   }
   function quitarTildes(t) { return t.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase(); }
 
-  function escritorio() {
+  function escritorio(anchoSolicitado, calidadSolicitada) {
     return new Promise(function (ok) {
       const w = 1280, h = 720, c = document.createElement('canvas');
       c.width = w; c.height = h;
@@ -1458,7 +1968,7 @@ PAGE = """
       });
       x.fillStyle = 'rgba(20,20,28,0.92)'; x.fillRect(300, 120, 680, 400);
       x.fillStyle = '#2b2b3a'; x.fillRect(300, 120, 680, 36);
-      x.fillStyle = '#fff'; x.font = 'bold 16px sans-serif'; x.textAlign = 'left'; x.fillText('Panel PC  -  modo demo', 316, 144);
+      x.fillStyle = '#fff'; x.font = 'bold 16px sans-serif'; x.textAlign = 'left'; x.fillText('HocicoOS  -  modo demo', 316, 144);
       x.font = '22px sans-serif'; x.fillStyle = '#69f0ae'; x.fillText('Esta es una pantalla simulada.', 330, 220);
       x.fillStyle = '#ddd'; x.font = '18px sans-serif';
       x.fillText('Con un PC conectado verias aqui su pantalla real', 330, 262);
@@ -1470,7 +1980,17 @@ PAGE = """
       x.fillStyle = '#fff'; x.strokeStyle = '#000'; x.lineWidth = 1.5;
       x.beginPath(); x.moveTo(cx, cy); x.lineTo(cx, cy + 24); x.lineTo(cx + 7, cy + 18); x.lineTo(cx + 17, cy + 18); x.closePath();
       x.fill(); x.stroke();
-      c.toBlob(function (b) { ok(b); }, 'image/jpeg', 0.8);
+      const anchoFinal = Math.max(480, Math.min(1400, parseInt(anchoSolicitado, 10) || 960));
+      const calidad = Math.max(35, Math.min(80, parseInt(calidadSolicitada, 10) || 58)) / 100;
+      if (anchoFinal < w) {
+        const salida = document.createElement('canvas');
+        salida.width = anchoFinal;
+        salida.height = Math.round(h * anchoFinal / w);
+        salida.getContext('2d').drawImage(c, 0, 0, salida.width, salida.height);
+        salida.toBlob(function (b) { ok(b); }, 'image/jpeg', calidad);
+      } else {
+        c.toBlob(function (b) { ok(b); }, 'image/jpeg', calidad);
+      }
     });
   }
 
@@ -1541,6 +2061,38 @@ PAGE = """
         lhm_grupos: []
       };
     },
+    '/api/refrigeracion': function (b) {
+      if (!S.refri) S.refri = { modo: 'auto', porcentaje: 60, hasta: 0, guardian: false, umbral: 90, hist: [] };
+      const R = S.refri;
+      if (b && b.modo) {
+        R.modo = b.modo;
+        if (b.porcentaje !== undefined) R.porcentaje = b.porcentaje;
+        R.hasta = (b.modo !== 'auto' && b.minutos) ? Date.now() + b.minutos * 60000 : 0;
+        return { ok: true, msg: b.modo === 'turbo' ? 'Turbo enfriar activado: ventiladores al maximo, CPU en bajo consumo.' : (b.modo === 'auto' ? 'Ventiladores en automatico.' : 'Hecho.') };
+      }
+      if (R.hasta && Date.now() > R.hasta) { R.modo = 'auto'; R.hasta = 0; }
+      const m = metricas();
+      const extra = R.modo === 'turbo' ? -14 : (R.modo === 'max' ? -9 : (R.modo === 'manual' ? (40 - R.porcentaje) / 8 : 0));
+      const pct = R.modo === 'auto' ? lim(25 + (m.cpu_temp - 45) * 2, 0, 80) : (R.modo === 'manual' ? R.porcentaje : 100);
+      const rpm = Math.round(1200 + pct * 47 + ruido(60));
+      const ahora = Math.floor(Date.now() / 1000);
+      if (!R.hist.length) for (let i = 120; i > 0; i--) R.hist.push([ahora - i * 5, Math.round(55 + ola(60, i) * 8 + ruido(2)), Math.round(2400 + ruido(150))]);
+      R.hist.push([ahora, Math.round(m.cpu_temp + extra), rpm]);
+      R.hist = R.hist.slice(-240);
+      return {
+        ok: true, modo: R.modo, porcentaje: R.porcentaje, quedan: R.hasta ? Math.round((R.hasta - Date.now()) / 1000) : 0,
+        por_guardian: false, guardian: R.guardian, umbral: R.umbral, aviso: '', duraciones: [0, 10, 30, 60],
+        ventiladores: [{ rpm: rpm, min: 1200, max: 5927 }, { rpm: rpm + 85, min: 1200, max: 6195 }],
+        historial: R.hist.slice(-120),
+        capacidades: { sistema: 'windows', ventiladores: true, control: true, lhm: true, necesita_ayudante: false, bajo_consumo: true }
+      };
+    },
+    '/api/refrigeracion/guardian': function (b) {
+      if (!S.refri) S.refri = { modo: 'auto', porcentaje: 60, hasta: 0, guardian: false, umbral: 90, hist: [] };
+      S.refri.guardian = !!b.activo;
+      if (b.umbral) S.refri.umbral = b.umbral;
+      return { ok: true, msg: S.refri.guardian ? 'Guardian termico activado: turbo a partir de ' + S.refri.umbral + ' grados.' : 'Guardian termico desactivado.' };
+    },
     '/api/bat_detalle': function () {
       const b = bateria();
       return {
@@ -1605,15 +2157,28 @@ PAGE = """
     },
     '/api/abrir_carpeta': function () { return { ok: true, msg: 'Demo: se abriría la carpeta en el PC' }; },
     '/api/info': function () {
-      return { version: '1.9 (modo demo)', equipo: 'Windows 11 Home (demo)', pc: 'PC-DEMO', ip: '192.168.1.50', tailscale: '100.64.0.7', python: '3.12', activo: Math.round(seg()) + 600, pin: true, macros: S.macros.length, carpeta: 'C:/Users/Demo/PanelPC_Archivos' };
+      return { version: '2.0 (modo demo)', equipo: 'Windows 11 Home (demo)', pc: 'PC-DEMO', ip: '192.168.1.50', tailscale: '100.64.0.7', python: '3.12', activo: Math.round(seg()) + 600, pin: true, macros: S.macros.length, carpeta: 'C:/Users/Demo/PanelPC_Archivos' };
+    },
+    '/api/actualizacion': function () {
+      return { ok: true, disponible: true, version: '2.0 (demo)', url: 'https://github.com/taduk-sketch/panel-pc/releases/latest' };
     },
     '/api/sesion': function () { return { ok: true, token: 'demo' }; },
     '/api/salir': function () { return { ok: true }; },
     '/api/raton': function (b) {
       if (b.accion === 'mover') { S.cur[0] = lim(S.cur[0] + (b.dx || 0) / 1280, 0, 0.98); S.cur[1] = lim(S.cur[1] + (b.dy || 0) / 720, 0, 0.95); }
+      if (b.accion === 'pos') { S.cur[0] = lim(b.x || 0, 0, 1); S.cur[1] = lim(b.y || 0, 0, 1); }
       return { ok: true, msg: 'OK' };
     },
-    '/api/teclado': function () { return { ok: true, msg: 'OK' }; },
+    '/api/teclado': function (b) {
+      if (b.accion === 'modificador') {
+        if (b.pulsado) S.modificadores[b.modificador] = true;
+        else delete S.modificadores[b.modificador];
+      } else if (b.accion === 'modificadores_soltar' || b.accion === 'tecla' ||
+                 b.accion === 'combo' || b.accion === 'texto') {
+        S.modificadores = {};
+      }
+      return { ok: true, msg: 'OK', modificadores: Object.keys(S.modificadores) };
+    },
     '/api/comandos': function () {
       return [['ip', 'Ver IP'], ['ping', 'Test de velocidad'], ['dns', 'Vaciar DNS'], ['discos', 'Espacio en discos'], ['uptime', 'Tiempo encendido'], ['tareas', 'Admin. de tareas']]
         .map(function (c) { return { id: c[0], nombre: c[1] }; });
@@ -1628,13 +2193,26 @@ PAGE = """
       return { ok: true, msg: r };
     },
     '/api/registro': function () {
-      return { ok: true, items: [[2, 'ENTRADA', 'sesion iniciada (30 min)'], [9, 'PANTALLA', 'viendo la pantalla del PC'], [15, 'COMANDO', 'ping'], [40, 'ARCHIVO_SUBIDO', '1 archivo(s)'], [95, 'PIN_FALLIDO', 'intento 1 de 5'], [180, 'PANEL_INICIADO', 'version 1.9']]
+      return { ok: true, items: [[2, 'ENTRADA', 'sesion iniciada (30 min)'], [9, 'PANTALLA', 'viendo la pantalla del PC'], [15, 'COMANDO', 'ping'], [40, 'ARCHIVO_SUBIDO', '1 archivo(s)'], [95, 'PIN_FALLIDO', 'intento 1 de 5'], [180, 'PANEL_INICIADO', 'version 2.0']]
         .map(function (x) { return { fecha: fecha(x[0]), ip: x[1] === 'PANEL_INICIADO' ? '-' : '100.64.0.9', evento: x[1], detalle: x[2] }; }) };
     },
     '/api/pin_estado': function () { return { configurado: true, pide_codigo: true }; },
     '/api/emparejar': function () { return { ok: true, codigo: '123456' }; },
     '/api/pin_crear': function () { return { ok: true, msg: 'Codigo guardado (demo)' }; },
+    '/api/pin_olvidado': function () { return { ok: true, sesiones_cerradas: 1, msg: 'PIN borrado (demo)' }; },
     '/api/pin_cambiar': function () { return { ok: true, msg: 'Codigo cambiado (demo)' }; },
+    '/api/sesiones/revocar': function () { return { ok: true, msg: 'Todas las sesiones se cerraron (demo)' }; },
+    '/api/descarga_token': function (b) {
+      const t = 'demo-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+      S.descargas[t] = { nombre: b.nombre || '', vence: Date.now() + 60000 };
+      return { ok: true, token: t, segundos: 60 };
+    },
+    '/api/descargar': function (b) {
+      const d = S.descargas[b.d];
+      delete S.descargas[b.d];
+      if (!d || d.vence <= Date.now() || d.nombre !== b.nombre) return [{ ok: false, msg: 'Token de descarga caducado o ya utilizado' }, 401];
+      return { ok: true, msg: 'Descarga simulada' };
+    },
     '/api/lanzadores': function () { return S.lanz; },
     '/api/instalados': function () { return S.instalados; },
     '/api/anadir': function (b) {
@@ -1659,7 +2237,10 @@ PAGE = """
     if (ruta.indexOf('/api/') !== 0) return Promise.reject(new Error('demo sin red'));
     const metodo = ((o && o.method) || 'GET').toUpperCase();
     if (ruta === '/api/captura') {
-      return escritorio().then(function (b) { return new Response(b, { status: 200, headers: { 'Content-Type': 'image/jpeg' } }); });
+      const u = new URL(url, location.href);
+      return escritorio(u.searchParams.get('w'), u.searchParams.get('q')).then(function (b) {
+        return new Response(b, { status: 200, headers: { 'Content-Type': 'image/jpeg' } });
+      });
     }
     const f = RUTAS[ruta];
     if (!f) return json({ ok: true, msg: 'Hecho (demo)' });
@@ -1703,6 +2284,10 @@ let vista = 'home';
 let vramTotal = 10;
 let detOcupado = false;
 let tab = 'rend';
+try {
+  const guardada = localStorage.getItem('ultimaPestana');
+  if (['rend', 'proc', 'ctrl'].indexOf(guardada) >= 0) tab = guardada;
+} catch (e) {}
 let orden = 'nombre';
 let pin = '';
 let ultimaLista = [];
@@ -1748,21 +2333,183 @@ function draw(id, arr, rgb, max) {
   x.shadowBlur = 0;
 }
 
-function set(id, text) { document.getElementById(id).textContent = text; }
+const HOCICO_I18N = window.HOCICO_I18N || {};
+const HOCICO_IDIOMAS = window.HOCICO_IDIOMAS || [
+  ['es', 'Español', 'Español'], ['lt', 'Lietuvių', 'Lietuvių'],
+  ['en', 'English', 'English'], ['zh', '中文', '中文'],
+  ['pl', 'Polski', 'Polski'], ['uk', 'Українська', 'Українська'],
+  ['tr', 'Türkçe', 'Türkçe'], ['de', 'Deutsch', 'Deutsch'],
+  ['fr', 'Français', 'Français']
+];
+let idiomaActual = 'es';
+
+function traducirHocico(texto) {
+  const mapa = HOCICO_I18N[texto];
+  return (idiomaActual !== 'es' && mapa && mapa[idiomaActual]) ? mapa[idiomaActual] : texto;
+}
+
+function ponerTextoIdioma(elemento, texto) {
+  if (!elemento) return;
+  elemento.textContent = texto;
+  const nodo = elemento.firstChild;
+  if (nodo && nodo.nodeType === 3) {
+    nodo.__hocicoOriginal = texto;
+    nodo.nodeValue = traducirHocico(texto);
+  }
+}
+
+function traducirPartesIdioma(partes) {
+  return partes.map(function (p) {
+    return (p && typeof p === 'object' && Object.prototype.hasOwnProperty.call(p, 'dato'))
+      ? String(p.dato) : traducirHocico(p);
+  }).join('');
+}
+
+function ponerTextoPartesIdioma(elemento, partes) {
+  if (!elemento) return;
+  const original = partes.map(function (p) {
+    return (p && typeof p === 'object' && Object.prototype.hasOwnProperty.call(p, 'dato'))
+      ? String(p.dato) : p;
+  }).join('');
+  elemento.textContent = original;
+  const nodo = elemento.firstChild;
+  if (nodo && nodo.nodeType === 3) {
+    nodo.__hocicoOriginal = original;
+    nodo.__hocicoPartes = partes;
+    nodo.nodeValue = traducirPartesIdioma(partes);
+  }
+}
+
+function traducirNodoIdioma(nodo) {
+  if (!nodo) return;
+  const raiz = nodo.nodeType === 1 ? nodo : nodo.parentElement;
+  const textoRaiz = nodo.nodeType === 3 ? nodo : (raiz || document.body);
+  const walker = document.createTreeWalker(textoRaiz, NodeFilter.SHOW_TEXT);
+  let t = textoRaiz.nodeType === 3 ? textoRaiz : walker.nextNode();
+  while (t) {
+    if (t.__hocicoOriginal === undefined) t.__hocicoOriginal = t.nodeValue;
+    if (t.__hocicoPartes) {
+      t.nodeValue = traducirPartesIdioma(t.__hocicoPartes);
+    } else {
+      const original = String(t.__hocicoOriginal == null ? '' : t.__hocicoOriginal);
+      const contenido = original.trim();
+      const inicio = contenido ? original.indexOf(contenido) : 0;
+      t.nodeValue = contenido
+        ? original.slice(0, inicio) + traducirHocico(contenido) + original.slice(inicio + contenido.length)
+        : original;
+    }
+    t = walker.nextNode();
+  }
+  const elementos = [];
+  if (raiz && raiz.nodeType === 1) elementos.push(raiz);
+  if (raiz && raiz.querySelectorAll) elementos.push.apply(elementos, raiz.querySelectorAll('*'));
+  elementos.forEach(function (el) {
+    ['placeholder', 'title', 'aria-label'].forEach(function (a) {
+      if (!el.hasAttribute(a)) return;
+      el.__hocicoAtributos = el.__hocicoAtributos || {};
+      if (el.__hocicoAtributos[a] === undefined) el.__hocicoAtributos[a] = el.getAttribute(a);
+      const traducido = traducirHocico(el.__hocicoAtributos[a]);
+      if (el.getAttribute(a) !== traducido) el.setAttribute(a, traducido);
+    });
+  });
+}
+
+function aplicarIdioma() {
+  traducirNodoIdioma(document.body);
+  ['idioma_inicio_sel', 'idioma_menu'].forEach(function (id) {
+    const e = document.getElementById(id);
+    if (e) e.value = idiomaActual;
+  });
+  document.documentElement.lang = idiomaActual;
+}
+
+function rellenarSelectoresIdioma() {
+  ['idioma_inicio_sel', 'idioma_menu'].forEach(function (id) {
+    const e = document.getElementById(id);
+    if (!e) return;
+    e.textContent = '';
+    HOCICO_IDIOMAS.forEach(function (it) {
+      const o = document.createElement('option');
+      o.value = it[0];
+      o.textContent = it[2];
+      e.appendChild(o);
+    });
+  });
+}
+
+function idiomaExiste(id) {
+  return HOCICO_IDIOMAS.some(function (it) { return it[0] === id; });
+}
+
+function cambiarIdioma(id) {
+  idiomaActual = idiomaExiste(id) ? id : 'es';
+  try { localStorage.setItem('hocico_idioma', idiomaActual); } catch (e) {}
+  aplicarIdioma();
+}
+
+function confirmarIdiomaInicio() {
+  cambiarIdioma(document.getElementById('idioma_inicio_sel').value || 'es');
+  document.getElementById('idioma_inicio').style.display = 'none';
+}
+
+function iniciarIdioma() {
+  rellenarSelectoresIdioma();
+  let guardado = '';
+  try { guardado = localStorage.getItem('hocico_idioma') || ''; } catch (e) {}
+  if (!idiomaExiste(guardado)) guardado = '';
+  idiomaActual = guardado || 'es';
+  aplicarIdioma();
+  if (!guardado) document.getElementById('idioma_inicio').style.display = 'flex';
+  if (window.MutationObserver) {
+    new MutationObserver(function (cambios) {
+      cambios.forEach(function (c) {
+        if (c.type === 'childList') c.addedNodes.forEach(traducirNodoIdioma);
+        else if (c.type === 'attributes') traducirNodoIdioma(c.target);
+      });
+    }).observe(document.body, {
+      childList: true, subtree: true, attributes: true,
+      attributeFilter: ['placeholder', 'title', 'aria-label']
+    });
+  }
+}
+
+function animacionInicio() {
+  const e = document.getElementById('arranque');
+  if (!e) return;
+  try {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  } catch (err) {}
+  e.style.display = 'flex';
+  setTimeout(function () {
+    e.classList.add('fin');
+    setTimeout(function () {
+      e.style.display = 'none';
+      e.classList.remove('fin');
+      document.documentElement.classList.remove('hocico-arranque');
+    }, 300);
+  }, 1200);
+}
+
+function set(id, text) { ponerTextoIdioma(document.getElementById(id), text); }
 
 function aviso(texto) {
   const t = document.getElementById('toast');
-  t.textContent = texto;
+  ponerTextoIdioma(t, texto);
   t.style.display = 'block';
   clearTimeout(window._tt); window._tt = setTimeout(() => { t.style.display = 'none'; }, 4000);
 }
 
-function mostrar(t) {
+function mostrar(t, soloVisual) {
+  try { if (t !== 'rem' && pad.classList.contains('pad-completa')) pantallaCompletaCss(false); } catch (e) {}
+  if (['rend', 'proc', 'ctrl', 'rem'].indexOf(t) < 0) t = 'rend';
+  if (t !== tab) soltarModificadoresRemotos();
   tab = t;
+  guardar('ultimaPestana', t);
   ['rend', 'proc', 'ctrl', 'rem'].forEach(n => {
     document.getElementById('v_' + n).style.display = (n === t) ? 'block' : 'none';
     document.getElementById('b_' + n).className = (n === t) ? 'tab on' : 'tab';
   });
+  if (soloVisual) return;
   if (t === 'proc') cargarProcesos();
   if (t === 'ctrl') { cargarLanzadores(); cargarComandos(); cargarVolumen(true); pintarUmbrales(); cargarMacros(); }
   if (t === 'rend') { cargarDetalle(); cargarResumen(); cargarHistorial(); }
@@ -1771,6 +2518,38 @@ function mostrar(t) {
   } else if (pantallaOn) {
     pausarVista();
   }
+}
+
+function activarGestosIOS() {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (!ios) return;
+  let inicio = null;
+  const pestañas = ['rend', 'proc', 'ctrl', 'rem'];
+  document.addEventListener('touchstart', function (e) {
+    inicio = null;
+    if (e.touches.length !== 1) return;
+    const el = e.target && e.target.closest ? e.target : (e.target && e.target.parentElement);
+    if (!el || el.closest('#pad, #menu, #idioma_inicio, .dlg, button, input, textarea, select, a, canvas, .tap')) return;
+    const p = e.touches[0];
+    // Deja libres los bordes, reservados por iOS para Atrás/Adelante.
+    if (p.clientX < 36 || p.clientX > window.innerWidth - 36) return;
+    inicio = { x: p.clientX, y: p.clientY };
+  }, { passive: true });
+  document.addEventListener('touchend', function (e) {
+    if (!inicio || e.changedTouches.length !== 1) { inicio = null; return; }
+    const p = e.changedTouches[0];
+    const dx = p.clientX - inicio.x;
+    const dy = p.clientY - inicio.y;
+    inicio = null;
+    if (Math.abs(dx) < 75 || Math.abs(dy) > 55 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+    const i = pestañas.indexOf(tab);
+    const siguiente = pestañas[Math.max(0, Math.min(pestañas.length - 1, i + (dx < 0 ? 1 : -1)))];
+    if (siguiente !== tab) {
+      mostrar(siguiente);
+      if (vibraOn()) hacerVibrar(vibMs());
+    }
+  }, { passive: true });
 }
 
 function ordenar(o) {
@@ -1889,9 +2668,12 @@ function describirPaso(p) {
 async function cargarMacros() {
   try {
     const r = await fetch('/api/macros');
-    macrosCache = await r.json();
+    if (!r.ok) return;
+    const lista = await r.json();
+    if (!Array.isArray(lista)) return;
+    macrosCache = lista;
     const rl = await fetch('/api/lanzadores');
-    macLanz = await rl.json();
+    if (rl.ok) macLanz = await rl.json();
   } catch (e) { return; }
   const cont = document.getElementById('macros');
   cont.textContent = '';
@@ -1899,7 +2681,7 @@ async function cargarMacros() {
     const b = document.createElement('button');
     if (modoEdMac) {
       b.className = 'btn rojo';
-      b.textContent = 'Editar ' + m.nombre;
+      ponerTextoPartesIdioma(b, ['Editar', ' ', { dato: m.nombre }]);
       b.onclick = () => macAbrir(m);
     } else {
       b.className = 'btn';
@@ -2121,8 +2903,8 @@ async function archListar() {
       info.appendChild(s);
       const bd = document.createElement('button');
       bd.className = 'ed';
-      bd.textContent = 'Bajar';
-      bd.onclick = () => archBajar(a.nombre);
+      bd.textContent = archEsLocal() ? 'Mostrar' : 'Bajar';
+      bd.onclick = () => (archEsLocal() ? archMostrar(a.nombre) : archBajar(a.nombre));
       const bx = document.createElement('button');
       bx.className = 'x';
       bx.textContent = 'X';
@@ -2139,12 +2921,47 @@ async function archListar() {
 
 function archSubir() { document.getElementById('arch_in').click(); }
 
+// En la ventana del propio ordenador la carpeta es una bandeja compartida con el movil.
+function archEsLocal() {
+  return !window.__PANEL_DEMO && !/[?&]demo=1/.test(location.search) && /^(127\\.0\\.0\\.1|localhost|\\[::1\\])$/.test(location.hostname);
+}
+(function () {
+  if (!archEsLocal()) return;
+  function poner() {
+    const t = document.getElementById('arch_titulo');
+    if (!t) return;
+    t.textContent = 'Bandeja compartida con el movil';
+    document.getElementById('arch_ayuda_local').style.display = '';
+    document.getElementById('arch_btn_subir').textContent = 'Añadir a la bandeja';
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', poner); else poner();
+})();
+
+async function archMostrar(nombre) {
+  const d = await apiAuth('/api/mostrar_archivo', { nombre: nombre });
+  if (d && !d.ok) aviso(d.msg);
+}
+
+function archAbrirBandeja() {
+  try {
+    if (tab !== 'ctrl') mostrar('ctrl');
+    if (document.getElementById('herr').style.display === 'none') toggleDesp('herr', 'b_herr');
+    setTimeout(function () { document.getElementById('arch_titulo').scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 150);
+  } catch (e) {}
+}
+
 async function archSubidos() {
   const inp = document.getElementById('arch_in');
   if (!inp.files.length) return;
+  archEnviar(inp.files);
+}
+
+async function archEnviar(lista) {
+  const inp = document.getElementById('arch_in');
+  if (!lista || !lista.length) return;
   if (!(await asegurarToken())) { inp.value = ''; return; }
   const fd = new FormData();
-  for (let i = 0; i < inp.files.length; i++) fd.append('archivo', inp.files[i], inp.files[i].name);
+  for (let i = 0; i < lista.length; i++) fd.append('archivo', lista[i], lista[i].name);
   const x = new XMLHttpRequest();
   x.open('POST', '/api/subir');
   x.setRequestHeader('X-Token', token);
@@ -2156,7 +2973,8 @@ async function archSubidos() {
     inp.value = '';
     try {
       if (x.status === 401) { token = ''; aviso('Sesion caducada, repite la accion'); return; }
-      aviso(JSON.parse(x.responseText).msg);
+      const resp = JSON.parse(x.responseText);
+      aviso(resp.ok && archEsLocal() ? 'Listo: ya puedes bajarlo desde el movil' : resp.msg);
     } catch (e) { aviso('Error al subir'); }
     archListar();
   };
@@ -2164,9 +2982,65 @@ async function archSubidos() {
   x.send(fd);
 }
 
-function archBajar(nombre) {
-  window.location.href = '/api/descargar?nombre=' + encodeURIComponent(nombre) + '&t=' + token;
+async function archBajar(nombre) {
+  if (!(await asegurarToken())) return;
+  try {
+    const r = await fetch('/api/descarga_token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nombre: nombre })
+    });
+    if (r.status === 401) return;
+    const d = await r.json();
+    if (!d.ok || !d.token) { aviso(d.msg || 'No existe'); return; }
+    // d es aleatorio, de un solo uso y caduca en 60 s; nunca se pone la sesion en URL.
+    const ruta = '/api/descargar?nombre=' + encodeURIComponent(nombre) + '&d=' + encodeURIComponent(d.token);
+    const puente = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hocicoEscritorio;
+    if (puente) { puente.postMessage({ accion: 'descargar', url: location.origin + ruta, nombre: nombre }); aviso('Bajando ' + nombre + '...'); return; }
+    window.location.href = ruta;
+  } catch (e) {
+    aviso('Error de conexion');
+  }
 }
+
+// Arrastrar archivos encima del panel (ordenador o tablet) o pegarlos con Ctrl/Cmd+V: se mandan al PC.
+(function () {
+  if (window.__PANEL_DEMO) return;
+  let capa = null, prof = 0;
+  function hayArchivos(e) {
+    const t = e.dataTransfer && e.dataTransfer.types;
+    return !!t && Array.prototype.indexOf.call(t, 'Files') >= 0;
+  }
+  function mostrarCapa(si) {
+    if (!capa) {
+      capa = document.createElement('div');
+      capa.id = 'soltar';
+      const c = document.createElement('div');
+      c.textContent = archEsLocal() ? 'Suelta para dejarlo en la bandeja del movil' : 'Suelta para mandarlo al ordenador';
+      capa.appendChild(c);
+      document.body.appendChild(capa);
+    }
+    capa.classList.toggle('on', si);
+  }
+  window.addEventListener('dragenter', function (e) { if (!hayArchivos(e)) return; e.preventDefault(); prof++; mostrarCapa(true); });
+  window.addEventListener('dragover', function (e) { if (!hayArchivos(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+  window.addEventListener('dragleave', function (e) { if (!hayArchivos(e)) return; prof = Math.max(0, prof - 1); if (!prof) mostrarCapa(false); });
+  window.addEventListener('drop', function (e) {
+    if (!hayArchivos(e)) return;
+    e.preventDefault();
+    prof = 0;
+    mostrarCapa(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length) { archAbrirBandeja(); archEnviar(e.dataTransfer.files); }
+  });
+  window.addEventListener('paste', function (e) {
+    const a = e.clipboardData && e.clipboardData.files;
+    if (!a || !a.length) return;
+    const el = document.activeElement;
+    if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && el.type !== 'file') return;
+    e.preventDefault();
+    archEnviar(a);
+  });
+})();
 
 async function archBorrar(nombre) {
   if (!confirm('Borrar ' + nombre + ' del PC?')) return;
@@ -2280,24 +3154,73 @@ const TEMAS = {
   'sobrio': { nombre: 'Sobrio blanco y negro', desc: 'Discreto y redondeado', sw: ['#000000', '#ffffff', '#9e9e9e'], glow: false,
     map: { '0,255,170': '255,255,255', '118,255,3': '224,224,224', '255,145,0': '207,207,207', '255,82,82': '255,107,107', '64,196,255': '158,158,158', '179,136,255': '189,189,189' } },
   'terminal': { nombre: 'Terminal', desc: 'Pelicula de hackers, verde sobre negro', sw: ['#000000', '#33ff33', '#99ff66'], glow: true,
-    map: { '0,255,170': '51,255,51', '118,255,3': '153,255,102', '255,145,0': '204,255,51', '255,82,82': '255,51,51', '64,196,255': '102,255,204', '179,136,255': '0,204,102' } }
+    map: { '0,255,170': '51,255,51', '118,255,3': '153,255,102', '255,145,0': '204,255,51', '255,82,82': '255,51,51', '64,196,255': '102,255,204', '179,136,255': '0,204,102' } },
+  'nativo-claro': { nombre: 'Nativo claro', desc: 'Aspecto nativo del sistema, claro', sw: ['#f2f2f7', '#007aff', '#34c759'], glow: false,
+    map: { '0,255,170': '52,199,89', '118,255,3': '90,200,250', '255,145,0': '255,149,0', '255,82,82': '255,59,48', '64,196,255': '0,122,255', '179,136,255': '175,82,222' } },
+  'nativo-oscuro': { nombre: 'Nativo oscuro', desc: 'Aspecto nativo del sistema, oscuro', sw: ['#000000', '#0a84ff', '#30d158'], glow: false,
+    map: { '0,255,170': '48,209,88', '118,255,3': '100,210,255', '255,145,0': '255,159,10', '255,82,82': '255,69,58', '64,196,255': '10,132,255', '179,136,255': '191,90,242' } }
 };
 let temaActual = 'cristal-oscuro';
+let temaAuto = false;
+
+function temaSistema() {
+  try {
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+      ? 'cristal-claro' : 'cristal-oscuro';
+  } catch (e) {
+    return 'cristal-oscuro';
+  }
+}
+
+function esIOS() {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent || '') ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function esTemaNativo(id) {
+  return id === 'nativo-claro' || id === 'nativo-oscuro';
+}
 
 function leerTema() {
   let t = 'cristal-oscuro';
+  temaAuto = false;
   try {
     const g = localStorage.getItem('tema');
-    if (g && TEMAS[g]) t = g;
+    temaAuto = g === 'auto';
+    if (temaAuto) t = temaSistema();
+    else if (g && TEMAS[g]) {
+      // Los temas nativos son exclusivos de iPhone/iPad: en otro sistema se usa el de siempre.
+      if (!esTemaNativo(g) || esIOS()) t = g;
+    }
     else if (localStorage.getItem('estilo') === 'neon') t = 'game-green';
   } catch (e) {}
   return t;
+}
+
+function escucharTemaAutomatico() {
+  if (window._hocicoTemaAutoEscuchado || !window.matchMedia) return;
+  try {
+    const m = window.matchMedia('(prefers-color-scheme: light)');
+    const cambio = function () {
+      if (!temaAuto) return;
+      temaActual = temaSistema();
+      document.body.className = 't ' + temaActual;
+      pintarTemas();
+      load();
+      cargarDetalle();
+      cargarHistorial();
+    };
+    if (m.addEventListener) m.addEventListener('change', cambio);
+    else if (m.addListener) m.addListener(cambio);
+    window._hocicoTemaAutoEscuchado = true;
+  } catch (e) {}
 }
 
 function aplicarTema() {
   temaActual = leerTema();
   document.body.className = (temaActual === 'game-green') ? '' : ('t ' + temaActual);
   pintarTemas();
+  escucharTemaAutomatico();
 }
 
 function cambiarTema(id) {
@@ -2319,9 +3242,36 @@ function pintarTemas() {
   const c = document.getElementById('menu_temas');
   if (!c) return;
   const tn0 = document.getElementById('temas_nombre');
-  if (tn0 && TEMAS[temaActual]) tn0.textContent = 'Temas: ' + TEMAS[temaActual].nombre;
+  if (tn0 && TEMAS[temaActual]) ponerTextoIdioma(tn0, 'Temas: ' + (temaAuto ? 'Automático' : TEMAS[temaActual].nombre));
   c.textContent = '';
-  Object.keys(TEMAS).forEach(id => {
+  const auto = document.createElement('button');
+  auto.className = 'tema' + (temaAuto ? ' sel' : '');
+  const autoSw = document.createElement('div');
+  autoSw.className = 'sw';
+  ['#17191c', '#f2f2f7'].forEach(function (col) {
+    const i = document.createElement('i');
+    i.style.background = col;
+    autoSw.appendChild(i);
+  });
+  const autoTexto = document.createElement('div');
+  autoTexto.className = 'tn';
+  const autoNombre = document.createElement('b');
+  ponerTextoIdioma(autoNombre, 'Automático');
+  const autoDesc = document.createElement('span');
+  ponerTextoIdioma(autoDesc, 'Sigue el aspecto claro u oscuro del sistema');
+  autoTexto.appendChild(autoNombre);
+  autoTexto.appendChild(autoDesc);
+  auto.appendChild(autoSw);
+  auto.appendChild(autoTexto);
+  if (temaAuto) {
+    const k = document.createElement('span');
+    k.className = 'tick';
+    k.textContent = 'OK';
+    auto.appendChild(k);
+  }
+  auto.onclick = () => cambiarTema('auto');
+  c.appendChild(auto);
+  Object.keys(TEMAS).filter(id => !esTemaNativo(id) || esIOS()).forEach(id => {
     const t = TEMAS[id];
     const b = document.createElement('button');
     b.className = 'tema' + (id === temaActual ? ' sel' : '');
@@ -2335,9 +3285,9 @@ function pintarTemas() {
     const tn = document.createElement('div');
     tn.className = 'tn';
     const n = document.createElement('b');
-    n.textContent = t.nombre;
+    ponerTextoIdioma(n, t.nombre);
     const d = document.createElement('span');
-    d.textContent = t.desc;
+    ponerTextoIdioma(d, t.desc);
     tn.appendChild(n);
     tn.appendChild(d);
     b.appendChild(sw);
@@ -2358,10 +3308,10 @@ function filaMenu(k, v) {
   f.className = 'mrow';
   const a = document.createElement('span');
   a.className = 'k';
-  a.textContent = k;
+  ponerTextoIdioma(a, k);
   const b = document.createElement('span');
   b.className = 'v';
-  b.textContent = v;
+  ponerTextoIdioma(b, v);
   f.appendChild(a);
   f.appendChild(b);
   return f;
@@ -2370,6 +3320,12 @@ function filaMenu(k, v) {
 async function menuAbrir() {
   document.getElementById('menu_fondo').style.display = 'block';
   document.getElementById('menu').className = 'abierto';
+  document.getElementById('mbtn_demo_recuperar').style.display = window.PANEL_DEMO ? '' : 'none';
+  menuIr(esAnchoMenu() ? 'apariencia' : '');
+  actualizarMenuValores();
+  direccionCopiar = '';
+  const bCopiar = document.getElementById('mbtn_copiar_direccion');
+  if (bCopiar) bCopiar.disabled = true;
   pintarTemas();
   try {
     if (window.PanelAndroid && PanelAndroid.cambiarPC) {
@@ -2394,7 +3350,36 @@ async function menuAbrir() {
     c.appendChild(filaMenu('Python', d.python));
     menuTienePin = !!d.pin;
     set('mbtn_pin', d.pin ? 'Cambiar codigo de seguridad' : 'Crear codigo de seguridad');
+    direccionCopiar = d.tailscale || d.ip || '';
+    const bCopiar = document.getElementById('mbtn_copiar_direccion');
+    if (bCopiar) bCopiar.disabled = !direccionCopiar;
+    menuInfo = d;
+    actualizarMenuValores(d);
   } catch (e) {}
+}
+
+async function copiarDireccion() {
+  if (!direccionCopiar) { aviso('No hay una dirección del PC para copiar'); return; }
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(direccionCopiar);
+      ok = true;
+    }
+  } catch (e) {}
+  if (!ok) {
+    const t = document.createElement('textarea');
+    t.value = direccionCopiar;
+    t.setAttribute('readonly', '');
+    t.style.position = 'fixed';
+    t.style.opacity = '0';
+    document.body.appendChild(t);
+    t.select();
+    try { ok = document.execCommand('copy'); } catch (e) {}
+    t.remove();
+  }
+  if (ok) aviso('Direccion copiada');
+  else prompt(traducirHocico('Copia la direccion del PC:'), direccionCopiar);
 }
 
 function aplicarAsistente() {
@@ -2457,11 +3442,50 @@ async function verRegistro() {
 }
 
 let menuTienePin = true;
+let direccionCopiar = '';
 
 function menuPin() {
   menuCerrar();
   if (menuTienePin) cambiarPin();
   else abrirSetup();
+}
+
+async function cerrarTodasSesiones() {
+  if (!(await asegurarToken())) return;
+  const p = prompt(traducirHocico('Escribe tu PIN para cerrar todas las sesiones:'));
+  if (!p) return;
+  try {
+    const r = await fetch('/api/sesiones/revocar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: p })
+    });
+    const d = await r.json();
+    if (r.status === 401) return;
+    if (!d.ok) { aviso(d.msg); return; }
+    aviso(d.msg);
+    if (window.PANEL_DEMO) return;
+    token = ''; pin = '';
+    menuCerrar();
+    mostrarBloqueo(true);
+  } catch (e) {
+    aviso('Error de conexion');
+  }
+}
+
+async function simularRecuperacionPinDemo() {
+  if (!window.PANEL_DEMO) return;
+  try {
+    const r = await fetch('/api/pin_olvidado', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmar: true })
+    });
+    const d = await r.json();
+    aviso(d.ok ? 'PIN borrado (demo)' : 'No se pudo recuperar el PIN. Vuelve a intentarlo desde este ordenador.');
+  } catch (e) {
+    aviso('No se pudo recuperar el PIN. Vuelve a intentarlo desde este ordenador.');
+  }
 }
 
 async function abrirSetup(estado) {
@@ -2484,7 +3508,137 @@ async function abrirSetup(estado) {
 function menuCerrar() {
   document.getElementById('menu').className = '';
   document.getElementById('menu_fondo').style.display = 'none';
+  menuVista = '';
 }
+
+let menuVista = '';
+let menuInfo = null;
+
+function esAnchoMenu() {
+  try { return window.matchMedia('(min-width: 701px)').matches; } catch (e) { return false; }
+}
+
+function abrirTemasMenu() {
+  const c = document.getElementById('menu_temas');
+  if (c && c.style.display === 'none') toggleTemas();
+}
+
+function menuIr(cat, atras) {
+  const ancho = esAnchoMenu();
+  if (ancho && !cat) cat = 'apariencia';
+  menuVista = cat || '';
+  const menu = document.getElementById('menu');
+  menu.classList.toggle('menusub', !!menuVista && !ancho);
+  const princ = document.getElementById('menu_principal');
+  document.querySelectorAll('#menu .mvista').forEach(function (v) { v.classList.remove('activa', 'atras'); });
+  const sub = menuVista ? document.getElementById('menu_' + menuVista) : null;
+  if (sub) sub.classList.add('activa');
+  if (ancho) {
+    princ.style.display = '';
+  } else if (sub) {
+    princ.style.display = 'none';
+    if (atras) sub.classList.add('atras');
+  } else {
+    princ.style.display = '';
+    princ.classList.add('activa');
+    if (atras) { void princ.offsetWidth; princ.classList.add('atras'); }
+  }
+  document.querySelectorAll('#menu .mcat').forEach(function (b) {
+    b.classList.toggle('activa', b.id === 'cat_' + menuVista);
+  });
+  if (menuVista === 'apariencia') abrirTemasMenu();
+  if (menuVista === 'acerca') comprobarActualizacion();
+  if (!menuVista) actualizarMenuValores();
+}
+
+async function comprobarActualizacion() {
+  const caja = document.getElementById('aviso_version');
+  if (!caja) return;
+  caja.textContent = '';
+  caja.style.display = 'none';
+  try {
+    const r = await fetch('/api/actualizacion', { cache: 'no-store' });
+    const d = await r.json();
+    if (!d.ok || !d.disponible ||
+        String(d.url || '').indexOf('https://github.com/taduk-sketch/panel-pc/releases/') !== 0) return;
+    const texto = document.createElement('span');
+    ponerTextoIdioma(texto, 'Hay una actualizacion disponible');
+    const enlace = document.createElement('a');
+    enlace.href = d.url;
+    enlace.target = '_blank';
+    enlace.rel = 'noopener noreferrer';
+    enlace.textContent = d.version;
+    caja.appendChild(texto);
+    caja.appendChild(document.createTextNode(': '));
+    caja.appendChild(enlace);
+    caja.style.display = 'block';
+  } catch (e) {
+    // Si GitHub no responde, no se interrumpe ni se muestra ningún aviso.
+  }
+}
+
+function menuVolver() {
+  if (menuVista) menuIr('', true);
+  else menuCerrar();
+}
+
+function ponerValorMenu(id, texto, traducir) {
+  const e = document.getElementById(id);
+  if (!e) return;
+  if (traducir === false) e.textContent = texto;
+  else ponerTextoIdioma(e, texto);
+}
+
+function actualizarMenuValores(d) {
+  d = d || menuInfo || {};
+  const nombre = document.getElementById('menu_pc_nombre');
+  if (nombre) nombre.textContent = nombrePanel();
+  const ip = d.tailscale || d.ip || '';
+  ['menu_pc_ip', 'con_ip'].forEach(function (id) {
+    const e = document.getElementById(id);
+    if (e) e.textContent = ip || '—';
+  });
+  const t = temaAuto ? 'Automático' : (TEMAS[temaActual] ? TEMAS[temaActual].nombre : temaActual);
+  ponerValorMenu('mv_apariencia', t);
+  const idi = (window.HOCICO_IDIOMAS || []).find(function (x) { return x[0] === idiomaActual; });
+  ponerValorMenu('mv_idioma', idi ? idi[2] : idiomaActual, false);
+  ponerValorMenu('mv_voz', asistenteOn ? 'Voz: si' : 'Voz: no');
+  const bl = BLOQUEOS.find(function (x) { return x[1] === String(bloqueoMin()); });
+  ponerValorMenu('mv_seguridad', bl ? bl[0] : bloqueoMin() + ' min');
+  ponerValorMenu('mv_conexion', ip || '—', false);
+  ponerValorMenu('mv_demo', window.PANEL_DEMO ? 'Demo activo' : 'Demo desactivado');
+  ponerValorMenu('mv_acerca', d.version ? 'v' + d.version : '');
+}
+
+document.addEventListener('keydown', function (e) {
+  if (e.key !== 'Escape' && e.key !== 'Esc') return;
+  const menu = document.getElementById('menu');
+  if (!menu.classList.contains('abierto')) return;
+  if (menuVista) menuIr('', true);
+  else menuCerrar();
+});
+
+(function () {
+  let t0 = null;
+  const menu = document.getElementById('menu');
+  menu.addEventListener('touchstart', function (e) {
+    t0 = null;
+    if (e.touches.length !== 1) return;
+    const el = e.target;
+    if (el && el.closest && el.closest('input, select, textarea, button, canvas')) return;
+    t0 = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  }, { passive: true });
+  menu.addEventListener('touchend', function (e) {
+    if (!t0 || e.changedTouches.length !== 1) { t0 = null; return; }
+    const p = e.changedTouches[0];
+    const dx = p.clientX - t0.x;
+    const dy = p.clientY - t0.y;
+    t0 = null;
+    if (dx < 60 || Math.abs(dy) > 50 || dx < Math.abs(dy) * 1.4) return;
+    if (menuVista) menuIr('', true);
+    else menuCerrar();
+  }, { passive: true });
+})();
 
 function colorRam(mb) {
   if (mb >= 3000) return 'c3';
@@ -2919,6 +4073,11 @@ function mostrarBloqueo(noComprobar) {
   const b = document.getElementById('bloqueo');
   const yaVisible = b.style.display === 'flex';
   b.style.display = 'flex';
+  if (!yaVisible && pantallaOn) {
+    pararVista();
+    botonPantalla();
+  }
+  if (!yaVisible && tab === 'rem') mostrar('rend', true);
   pintarBotonHuella();
   if (!yaVisible && huellaVigente() && !sinAutoHuella) setTimeout(usarHuella, 350);
   sinAutoHuella = false;
@@ -2954,6 +4113,7 @@ async function intentarEntrar(p, porHuella) {
       document.getElementById('pin_b').value = '';
       err.textContent = '';
       document.getElementById('bloqueo').style.display = 'none';
+      mostrar(tab);
       if (!porHuella) { guardar('pinTs', Date.now()); ofrecerHuella(); }
     } else if (d.msg && d.msg.indexOf('Primero crea') === 0) {
       verificarSinPin();
@@ -3120,28 +4280,74 @@ async function enviarTexto() {
   const i = document.getElementById('txt');
   if (!i.value) return;
   const d = await apiAuth('/api/teclado', { accion: 'texto', texto: i.value });
-  if (d && d.ok) i.value = '';
+  if (d && d.ok) { i.value = ''; limpiarModificadoresUI(); }
   else if (d) aviso(d.msg);
 }
 
 async function tecladoTecla(k) {
   const d = await apiAuth('/api/teclado', { accion: 'tecla', tecla: k });
   if (d && !d.ok) aviso(d.msg);
+  else if (d && d.ok) limpiarModificadoresUI();
 }
 
 async function tecladoCombo(c) {
   const d = await apiAuth('/api/teclado', { accion: 'combo', combo: c });
   if (d && !d.ok) aviso(d.msg);
+  else if (d && d.ok) limpiarModificadoresUI();
 }
 
+const modificadoresUI = new Set();
+function pintarModificadoresUI() {
+  document.querySelectorAll('.mod-key').forEach(function (b) {
+    b.classList.toggle('on', modificadoresUI.has(b.getAttribute('data-mod')));
+  });
+}
+function limpiarModificadoresUI() {
+  modificadoresUI.clear();
+  pintarModificadoresUI();
+}
+async function soltarModificadoresRemotos() {
+  const activos = modificadoresUI.size > 0;
+  limpiarModificadoresUI();
+  if (!activos || !token) return;
+  try {
+    await fetchOriginal('/api/teclado', {
+      method: 'POST',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json', 'X-Token': token },
+      body: JSON.stringify({ accion: 'modificadores_soltar' })
+    });
+  } catch (e) {}
+}
+async function alternarModificador(nombre) {
+  const pulsado = !modificadoresUI.has(nombre);
+  const d = await apiAuth('/api/teclado', {
+    accion: 'modificador', modificador: nombre, pulsado: pulsado
+  });
+  if (d && d.ok) {
+    if (pulsado) modificadoresUI.add(nombre);
+    else modificadoresUI.delete(nombre);
+    pintarModificadoresUI();
+  } else if (d) {
+    aviso(d.msg);
+  } else {
+    limpiarModificadoresUI();
+  }
+}
+
+window.addEventListener('offline', soltarModificadoresRemotos);
+window.addEventListener('pagehide', soltarModificadoresRemotos);
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) soltarModificadoresRemotos();
+});
+
 const pad = document.getElementById('pad');
+const remStage = document.getElementById('rem_stage');
 let acum = { x: 0, y: 0 };
 let scrollAcum = 0;
-let ult = null;
-let mov = 0;
-let tInicio = 0;
-let nDedos = 0;
 let enviando = false;
+let zoomRemoto = 1, panRemotoX = 0, panRemotoY = 0;
+let gestoRemoto = null;
 
 function centro(ts) {
   let x = 0, y = 0;
@@ -3149,31 +4355,125 @@ function centro(ts) {
   return { x: x / ts.length, y: y / ts.length };
 }
 
+function limitarPan(x, y, zoom) {
+  const maxX = pad.clientWidth * (zoom - 1) / 2;
+  const maxY = pad.clientHeight * (zoom - 1) / 2;
+  return {
+    x: Math.max(-maxX, Math.min(maxX, x)),
+    y: Math.max(-maxY, Math.min(maxY, y))
+  };
+}
+function pintarZoomRemoto() {
+  const p = limitarPan(panRemotoX, panRemotoY, zoomRemoto);
+  panRemotoX = p.x; panRemotoY = p.y;
+  remStage.style.transform = 'translate3d(' + panRemotoX + 'px,' + panRemotoY + 'px,0) scale(' + zoomRemoto + ')';
+}
+function restablecerZoom() {
+  zoomRemoto = 1; panRemotoX = 0; panRemotoY = 0;
+  pintarZoomRemoto();
+}
+function coordenadaNormalizada(clientX, clientY) {
+  const rect = pad.getBoundingClientRect();
+  const ancho = pad.clientWidth, alto = pad.clientHeight;
+  const x = (clientX - rect.left - pad.clientLeft - ancho / 2 - panRemotoX) / zoomRemoto + ancho / 2;
+  const y = (clientY - rect.top - pad.clientTop - alto / 2 - panRemotoY) / zoomRemoto + alto / 2;
+  const img = capas.find(function (el) { return el.naturalWidth > 0; });
+  if (!img) return { x: Math.max(0, Math.min(1, x / ancho)), y: Math.max(0, Math.min(1, y / alto)) };
+  const escala = Math.min(ancho / img.naturalWidth, alto / img.naturalHeight);
+  const dibAncho = img.naturalWidth * escala, dibAlto = img.naturalHeight * escala;
+  const izq = (ancho - dibAncho) / 2, arriba = (alto - dibAlto) / 2;
+  return {
+    x: Math.max(0, Math.min(1, (x - izq) / dibAncho)),
+    y: Math.max(0, Math.min(1, (y - arriba) / dibAlto))
+  };
+}
+async function ratonPos(clientX, clientY) {
+  const p = coordenadaNormalizada(clientX, clientY);
+  const d = await apiAuth('/api/raton', { accion: 'pos', x: p.x, y: p.y });
+  if (d && d.ok) return raton('izq');
+  if (d) aviso(d.msg);
+  return d;
+}
+
 pad.addEventListener('touchstart', e => {
+  if (e.target.closest && e.target.closest('button')) return;
   e.preventDefault();
-  if (e.touches.length === 1) { mov = 0; tInicio = Date.now(); nDedos = 1; }
-  else { nDedos = Math.max(nDedos, e.touches.length); }
-  ult = centro(e.touches);
+  const c = centro(e.touches);
+  if (e.touches.length >= 2) {
+    const dx = e.touches[0].clientX - e.touches[1].clientX;
+    const dy = e.touches[0].clientY - e.touches[1].clientY;
+    gestoRemoto = {
+      tipo: 'pinza', inicio: Date.now(), movido: false,
+      zoom: zoomRemoto, panX: panRemotoX, panY: panRemotoY,
+      distancia: Math.max(1, Math.hypot(dx, dy)), centro: c,
+      ultimoCentro: c, desplazando: false,
+      anclaX: (c.x - pad.getBoundingClientRect().left - pad.clientLeft - pad.clientWidth / 2 - panRemotoX) / zoomRemoto,
+      anclaY: (c.y - pad.getBoundingClientRect().top - pad.clientTop - pad.clientHeight / 2 - panRemotoY) / zoomRemoto
+    };
+  } else {
+    gestoRemoto = { tipo: zoomRemoto > 1 ? 'pan' : 'cursor', inicio: Date.now(),
+      movido: false, x: c.x, y: c.y, inicioX: c.x, inicioY: c.y };
+  }
 }, { passive: false });
 
 pad.addEventListener('touchmove', e => {
+  if (e.target.closest && e.target.closest('button')) return;
   e.preventDefault();
-  if (!ult) return;
+  if (!gestoRemoto) return;
   const c = centro(e.touches);
-  const dx = c.x - ult.x, dy = c.y - ult.y;
-  ult = c;
-  mov += Math.abs(dx) + Math.abs(dy);
-  if (e.touches.length >= 2) { scrollAcum += dy; }
-  else { acum.x += dx * 1.6; acum.y += dy * 1.6; }
+  if (e.touches.length >= 2 && gestoRemoto.tipo === 'pinza') {
+    const dx = e.touches[0].clientX - e.touches[1].clientX;
+    const dy = e.touches[0].clientY - e.touches[1].clientY;
+    const distancia = Math.hypot(dx, dy);
+    const escala = distancia / gestoRemoto.distancia;
+    const movY = c.y - gestoRemoto.ultimoCentro.y;
+    gestoRemoto.ultimoCentro = c;
+    if (gestoRemoto.zoom === 1 && !gestoRemoto.desplazando && Math.abs(escala - 1) < 0.06) {
+      scrollAcum += movY;
+      if (Math.abs(movY) > 2) gestoRemoto.movido = true;
+      return;
+    }
+    gestoRemoto.desplazando = true;
+    const zoom = Math.max(1, Math.min(4, gestoRemoto.zoom * escala));
+    const rect = pad.getBoundingClientRect();
+    panRemotoX = c.x - rect.left - pad.clientLeft - pad.clientWidth / 2 - gestoRemoto.anclaX * zoom;
+    panRemotoY = c.y - rect.top - pad.clientTop - pad.clientHeight / 2 - gestoRemoto.anclaY * zoom;
+    zoomRemoto = zoom;
+    gestoRemoto.movido = true;
+    pintarZoomRemoto();
+  } else if (e.touches.length === 1) {
+    const dx = c.x - gestoRemoto.x, dy = c.y - gestoRemoto.y;
+    gestoRemoto.x = c.x; gestoRemoto.y = c.y;
+    if (gestoRemoto.tipo === 'pan' && zoomRemoto > 1) {
+      panRemotoX += dx; panRemotoY += dy;
+      pintarZoomRemoto();
+      if (Math.abs(c.x - gestoRemoto.inicioX) + Math.abs(c.y - gestoRemoto.inicioY) > 5) gestoRemoto.movido = true;
+    } else {
+      acum.x += dx * 1.6; acum.y += dy * 1.6;
+      if (Math.abs(c.x - gestoRemoto.inicioX) + Math.abs(c.y - gestoRemoto.inicioY) > 5) gestoRemoto.movido = true;
+    }
+  }
 }, { passive: false });
 
 pad.addEventListener('touchend', e => {
+  if (e.target.closest && e.target.closest('button')) return;
   e.preventDefault();
+  if (e.touches.length === 1 && gestoRemoto && gestoRemoto.tipo === 'pinza') {
+    const t = e.touches[0];
+    gestoRemoto.tipo = zoomRemoto > 1 ? 'pan' : 'cursor';
+    gestoRemoto.x = t.clientX; gestoRemoto.y = t.clientY;
+    gestoRemoto.inicioX = t.clientX; gestoRemoto.inicioY = t.clientY;
+    gestoRemoto.movido = true;
+  }
   if (e.touches.length === 0) {
-    if (mov < 8 && Date.now() - tInicio < 300) raton(nDedos >= 2 ? 'der' : 'izq');
-    ult = null;
+    const fin = e.changedTouches && e.changedTouches[0];
+    if (fin && gestoRemoto && !gestoRemoto.movido && Date.now() - gestoRemoto.inicio < 450) {
+      ratonPos(fin.clientX, fin.clientY);
+    }
+    gestoRemoto = null;
   }
 }, { passive: false });
+pad.addEventListener('touchcancel', () => { gestoRemoto = null; }, { passive: true });
 
 setInterval(async () => {
   if (enviando || tab !== 'rem') return;
@@ -3203,12 +4503,16 @@ let pantallaOn = false;
 let capAncho = 760;
 let capCalidad = 52;
 let capFps = 10;
+let capPerfilFijo = false;
 let capFallos = 0;
 let capMs = 0;
+let capUltimaMedida = 0, capKBs = 0;
 let ultimoInicio = 0;
 let enCurso = [false, false];
 let bombaT = null;
-let demoUrl = ['', ''];
+let capGeneracion = 0;
+let fotoUrl = ['', ''];
+let fotoPendiente = ['', ''];
 
 const capas = [document.getElementById('vim'), document.getElementById('vim2')];
 
@@ -3218,16 +4522,78 @@ function botonPantalla() {
   b.textContent = pantallaOn ? 'Ocultar pantalla' : 'Ver pantalla';
 }
 
+function ajustarBotonCompleta() {
+  const b = document.getElementById('b_pantalla_completa');
+  if (!b) return;
+  const completa = document.fullscreenElement === pad || document.webkitFullscreenElement === pad || pad.classList.contains('pad-completa');
+  ponerTextoIdioma(b, completa ? 'Salir de pantalla completa' : 'Pantalla completa');
+}
+// En iPhone (y en los WebView) no existe la pantalla completa del navegador:
+// entonces el recuadro ocupa toda la pantalla con CSS. Gira el movil para verlo mas grande.
+function pantallaCompletaCss(si) {
+  pad.classList.toggle('pad-completa', si);
+  document.body.classList.toggle('con-pad-completa', si);
+  try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+  ajustarBotonCompleta();
+}
+async function alternarPantallaCompleta() {
+  if (pad.classList.contains('pad-completa')) { pantallaCompletaCss(false); return; }
+  const nativa = document.fullscreenElement === pad || document.webkitFullscreenElement === pad;
+  try {
+    if (nativa) {
+      if (document.exitFullscreen) await document.exitFullscreen();
+      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    } else if (pad.requestFullscreen) {
+      await pad.requestFullscreen();
+    } else if (pad.webkitRequestFullscreen) {
+      pad.webkitRequestFullscreen();
+    } else {
+      pantallaCompletaCss(true);
+    }
+  } catch (e) {
+    pantallaCompletaCss(true);
+  }
+  ajustarBotonCompleta();
+}
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape' && pad.classList.contains('pad-completa')) pantallaCompletaCss(false);
+});
+document.addEventListener('fullscreenchange', ajustarBotonCompleta);
+document.addEventListener('webkitfullscreenchange', ajustarBotonCompleta);
+
+function cambiarCalidadRemota(perfil) {
+  const perfiles = {
+    baja: { ancho: 640, calidad: 40, fps: 6 },
+    media: { ancho: 960, calidad: 58, fps: 10 },
+    alta: { ancho: 1280, calidad: 76, fps: 12 }
+  };
+  const p = perfiles[perfil] || perfiles.media;
+  capAncho = p.ancho; capCalidad = p.calidad; capFps = p.fps;
+  capPerfilFijo = true;
+  capMs = 0;
+  if (pantallaOn && tab === 'rem') iniciarFotos();
+}
+
 function pararBomba() {
   if (bombaT) { clearInterval(bombaT); bombaT = null; }
 }
 
+function revocarFoto(u) {
+  if (!u) return;
+  try { URL.revokeObjectURL(u); } catch (e) {}
+}
+
 function soltarCapas() {
+  capGeneracion++;
   enCurso = [false, false];
-  capas.forEach(function (el) {
+  capas.forEach(function (el, i) {
     el.onload = null;
     el.onerror = null;
     try { el.removeAttribute('src'); } catch (e) {}
+    revocarFoto(fotoPendiente[i]);
+    revocarFoto(fotoUrl[i]);
+    fotoPendiente[i] = '';
+    fotoUrl[i] = '';
     el.style.display = 'none';
   });
 }
@@ -3248,6 +4614,7 @@ function pausarVista() {
 }
 
 function ajustarFoto(ms) {
+  if (capPerfilFijo) return;
   capMs = capMs ? (capMs * 0.7 + ms * 0.3) : ms;
   if (capMs > 700) {
     capAncho = Math.max(560, capAncho - 40);
@@ -3283,39 +4650,57 @@ function cargarFoto(i) {
   if (!pantallaOn || tab !== 'rem' || document.hidden) return;
   if (enCurso[i]) return;
   const t0 = Date.now();
-  if (window.PANEL_DEMO) { cargarFotoDemo(i, t0); return; }
+  const generacion = capGeneracion;
   const el = capas[i];
   enCurso[i] = true;
-  el.onload = function () {
-    enCurso[i] = false;
-    if (!pantallaOn) return;
-    if (!el.naturalWidth) { falloFoto(); return; }
-    mostrarCapa(i, t0);
-  };
-  el.onerror = function () {
-    enCurso[i] = false;
-    falloFoto();
-  };
-  el.src = '/api/captura?w=' + capAncho + '&q=' + capCalidad +
-           '&t=' + encodeURIComponent(token) + '&_=' + Date.now();
-}
-
-function cargarFotoDemo(i, t0) {
-  // En el modo demo no hay servidor detras: la "foto" la fabrica el propio movil.
-  const el = capas[i];
-  enCurso[i] = true;
-  fetch('/api/captura').then(function (r) { return r.blob(); }).then(function (b) {
-    if (!pantallaOn) { enCurso[i] = false; return; }
-    const u = URL.createObjectURL(b);
+  const url = '/api/captura?w=' + capAncho + '&q=' + capCalidad + '&_=' + Date.now();
+  fetch(url, { headers: { 'X-Token': token }, cache: 'no-store' }).then(function (r) {
+    if (r.status === 401) {
+      const e = new Error('Sesion caducada');
+      e.sesion = true;
+      throw e;
+    }
+    if (!r.ok) throw new Error('No se pudo capturar');
+    return r.blob();
+  }).then(function (blob) {
+    if (generacion !== capGeneracion || !pantallaOn) return;
+    const ahoraBytes = Date.now();
+    if (capUltimaMedida) {
+      const segs = Math.max(0.1, (ahoraBytes - capUltimaMedida) / 1000);
+      const instantanea = blob.size / 1024 / segs;
+      capKBs = capKBs ? capKBs * 0.65 + instantanea * 0.35 : instantanea;
+      set('rem_tasa', Math.max(1, Math.round(capKBs)));
+    }
+    capUltimaMedida = ahoraBytes;
+    const u = URL.createObjectURL(blob);
+    fotoPendiente[i] = u;
     el.onload = function () {
+      if (generacion !== capGeneracion) { revocarFoto(u); return; }
       enCurso[i] = false;
-      if (demoUrl[i]) URL.revokeObjectURL(demoUrl[i]);   // solo la anterior
-      demoUrl[i] = u;
+      if (!el.naturalWidth) {
+        revocarFoto(u);
+        fotoPendiente[i] = '';
+        falloFoto();
+        return;
+      }
+      revocarFoto(fotoUrl[i]);
+      fotoUrl[i] = u;
+      fotoPendiente[i] = '';
       mostrarCapa(i, t0);
     };
-    el.onerror = function () { enCurso[i] = false; URL.revokeObjectURL(u); falloFoto(); };
+    el.onerror = function () {
+      if (generacion !== capGeneracion) { revocarFoto(u); return; }
+      enCurso[i] = false;
+      revocarFoto(u);
+      fotoPendiente[i] = '';
+      falloFoto();
+    };
     el.src = u;
-  }).catch(function () { enCurso[i] = false; falloFoto(); });
+  }).catch(function (e) {
+    if (generacion !== capGeneracion) return;
+    enCurso[i] = false;
+    if (!e.sesion) falloFoto();
+  });
 }
 
 function bombear() {
@@ -3349,14 +4734,16 @@ async function togglePantalla() {
     return;
   }
   if (!(await asegurarToken())) return;
-  capAncho = 760; capCalidad = 52; capFps = 10; capFallos = 0;
+  capPerfilFijo = true;
+  capFallos = 0;
   try {
-    // En datos moviles (o ahorro de datos) mejor menos peso y menos fotogramas.
+    // En datos móviles o ahorro de datos se sugiere calidad baja al iniciar.
     const c = navigator.connection || {};
     if (c.saveData || /2g|3g/.test(c.effectiveType || '')) {
-      capAncho = 640; capCalidad = 45; capFps = 6;
+      document.getElementById('calidad_remota').value = 'baja';
     }
   } catch (e) {}
+  cambiarCalidadRemota(document.getElementById('calidad_remota').value || 'media');
   pantallaOn = true;
   botonPantalla();
   if (tab !== 'rem') mostrar('rem'); else iniciarFotos();
@@ -3654,7 +5041,7 @@ function revisarAlertas(d) {
   if (d.ram >= umbrales.ram) m.push('RAM ' + d.ram + ' %');
   const b = document.getElementById('alerta');
   if (m.length && Date.now() > silencioHasta) {
-    b.textContent = 'ALERTA: ' + m.join(' | ') + ' (toca para silenciar 1 min)';
+    ponerTextoPartesIdioma(b, ['ALERTA:', ' ', { dato: m.join(' | ') }, ' (toca para silenciar 1 min)']);
     b.style.display = 'block';
     if (!alertaActiva) {
       alertaActiva = true;
@@ -3699,7 +5086,7 @@ async function crearPin() {
       pin = a;
       document.getElementById('setup').style.display = 'none';
       aviso('Codigo guardado');
-      asegurarToken();
+      if (await asegurarToken()) mostrar(tab);
     } else {
       err.textContent = d.msg;
     }
@@ -3737,6 +5124,7 @@ function verDetalle(v) {
   document.getElementById('d_cpu').style.display = (v === 'cpu') ? 'block' : 'none';
   document.getElementById('d_gpu').style.display = (v === 'gpu') ? 'block' : 'none';
   document.getElementById('d_bat').style.display = (v === 'bat') ? 'block' : 'none';
+  document.getElementById('d_refri').style.display = (v === 'refri') ? 'block' : 'none';
   window.scrollTo(0, 0);
   if (v !== 'home') cargarDetalle();
 }
@@ -3803,6 +5191,49 @@ function pintarNucleos(arr) {
   });
 }
 
+async function cargarRefriProcesos() {
+  const cont = document.getElementById('refri_procesos');
+  if (!cont) return;
+  try {
+    const r = await fetch('/api/procesos', { cache: 'no-store' });
+    if (!r.ok) throw new Error('procesos');
+    const lista = await r.json();
+    const top = (lista || []).slice().sort(function (a, b) { return b.cpu - a.cpu; }).slice(0, 5);
+    cont.textContent = '';
+    if (!top.length) {
+      ponerTextoIdioma(cont, 'No hay datos de procesos.');
+      return;
+    }
+    top.forEach(function (p) {
+      const fila = document.createElement('div');
+      fila.className = 'fila';
+      const nombre = document.createElement('div');
+      nombre.className = 'info nom';
+      nombre.textContent = p.nombre;
+      const cpu = document.createElement('div');
+      cpu.className = 'num ' + colorCpu(p.cpu);
+      cpu.textContent = p.cpu + ' %';
+      fila.appendChild(nombre);
+      fila.appendChild(cpu);
+      if (p.protegido) {
+        const protegido = document.createElement('span');
+        protegido.className = 'small';
+        ponerTextoIdioma(protegido, 'Protegido');
+        fila.appendChild(protegido);
+      } else {
+        const cerrar = document.createElement('button');
+        cerrar.className = 'btn peq';
+        ponerTextoIdioma(cerrar, 'Cerrar');
+        cerrar.onclick = function () { matar(p.nombre); };
+        fila.appendChild(cerrar);
+      }
+      cont.appendChild(fila);
+    });
+  } catch (e) {
+    ponerTextoIdioma(cont, 'No se pudieron cargar los procesos.');
+  }
+}
+
 async function cargarDetalle() {
   if (detOcupado || tab !== 'rend' || vista === 'home') return;
   detOcupado = true;
@@ -3816,6 +5247,9 @@ async function cargarDetalle() {
       renderGrupos('cpu_datos', [{ titulo: 'General', filas: d.datos }].concat(d.grupos));
       if (d.aviso) document.getElementById('cpu_aviso').textContent = d.aviso;
       document.getElementById('cpu_aviso').style.display = (d.lhm || !d.aviso) ? 'none' : 'block';
+    } else if (vista === 'refri') {
+      await cargarRefri();
+      await cargarRefriProcesos();
     } else if (vista === 'bat') {
       const r = await fetch('/api/bat_detalle');
       const d = await r.json();
@@ -3858,6 +5292,138 @@ function tiempoBat(m) {
   return h ? (h + ' h' + (r ? ' ' + r + ' min' : '')) : (r + ' min');
 }
 
+// ---- refrigeracion: ventiladores y Turbo enfriar ----
+let refriDur = 30, refriUlt = null, refriUltAviso = '';
+const REFRI_NOMBRES = { auto: 'Automatico', manual: 'Manual', max: 'Maximo', turbo: 'Turbo enfriar' };
+function refriPct() { return parseInt(document.getElementById('refri_pct').value, 10) || 0; }
+function refriQuedan(s) {
+  if (!s) return '';
+  const m = Math.ceil(s / 60);
+  return m >= 60 ? (Math.floor(m / 60) + ' h ' + (m % 60 ? (m % 60) + ' min' : '')) : (m + ' min');
+}
+function pintarRefriResumen(r) {
+  const t = document.getElementById('t_refri');
+  if (!r || !r.disponible) { t.style.display = 'none'; return; }
+  t.style.display = '';
+  const col = r.modo === 'turbo' ? '#18ffff' : (r.modo === 'auto' ? '#40c4ff' : '#ffd740');
+  set('refri_modo', (r.modo === 'turbo' ? '\u2744 ' : '') + (REFRI_NOMBRES[r.modo] || r.modo));
+  document.getElementById('refri_modo').style.color = col;
+  const partes = [];
+  if (r.rpm) partes.push(r.rpm + ' rpm');
+  if (r.quedan) partes.push('quedan ' + refriQuedan(r.quedan));
+  if (r.guardian) partes.push('guardian a ' + r.umbral + ' \u00b0C');
+  set('refri_sub', partes.join(' \u00b7 ') || 'Toca para controlar los ventiladores');
+  if (r.aviso && r.aviso !== refriUltAviso) { refriUltAviso = r.aviso; aviso(r.aviso); }
+  if (!r.aviso) refriUltAviso = '';
+}
+async function cargarRefri() {
+  try {
+    const r = await fetch('/api/refrigeracion', { cache: 'no-store' });
+    const d = await r.json();
+    refriUlt = d;
+    pintarRefri(d);
+  } catch (e) {}
+}
+function pintarRefri(d) {
+  const cap = d.capacidades || {};
+  const turbo = d.modo === 'turbo';
+  const bt = document.getElementById('refri_turbo');
+  bt.classList.toggle('on', turbo);
+  set('refri_turbo_txt', turbo ? 'Turbo enfriar activo - toca para quitarlo' : 'Turbo enfriar');
+  let est = 'Modo: ' + (REFRI_NOMBRES[d.modo] || d.modo);
+  if (d.quedan) est += ' \u00b7 vuelve a automatico en ' + refriQuedan(d.quedan);
+  if (d.por_guardian) est += ' \u00b7 lo activo el guardian';
+  set('refri_estado', est);
+  document.querySelectorAll('#refri_modos button').forEach(function (b) {
+    b.classList.toggle('on', b.getAttribute('data-m') === d.modo);
+    b.disabled = !cap.control;
+  });
+  document.getElementById('refri_manual').style.display = (d.modo === 'manual') ? '' : 'none';
+  if (d.modo === 'manual' && document.activeElement !== document.getElementById('refri_pct')) {
+    document.getElementById('refri_pct').value = d.porcentaje;
+    set('refri_pct_v', d.porcentaje + ' %');
+  }
+  const g = document.getElementById('refri_guard');
+  if (document.activeElement !== g) g.checked = !!d.guardian;
+  if (document.activeElement !== document.getElementById('refri_umb')) {
+    document.getElementById('refri_umb').value = d.umbral;
+    set('refri_umb_v', String(d.umbral));
+  }
+  const vents = d.ventiladores || [];
+  const hist = d.historial || [];
+  const ultT = hist.length ? hist[hist.length - 1][1] : null;
+  set('dref_temp', (ultT === null || ultT === undefined) ? '\u2014' : Math.round(ultT) + ' \u00b0C');
+  set('dref_rpm', vents.length ? vents.map(function (v) { return v.rpm; }).join(' / ') + ' rpm' : '\u2014');
+  const lista = document.getElementById('refri_lista');
+  lista.textContent = '';
+  vents.forEach(function (v, i) {
+    const f = document.createElement('div');
+    f.className = 'tile';
+    f.style.marginBottom = '8px';
+    const n = document.createElement('div');
+    n.className = 'label';
+    n.textContent = (v.nombre || ('Ventilador ' + (i + 1))) + ' \u00b7 ' + v.rpm + ' rpm';
+    f.appendChild(n);
+    if (v.max) {
+      const b = document.createElement('div');
+      b.className = 'vbar';
+      const r = document.createElement('i');
+      const mn = v.min || 0;
+      r.style.width = Math.max(2, Math.min(100, 100 * (v.rpm - mn) / Math.max(1, v.max - mn))) + '%';
+      b.appendChild(r);
+      f.appendChild(b);
+      const s = document.createElement('div');
+      s.className = 'small';
+      s.textContent = 'minimo ' + mn + ' \u00b7 maximo ' + v.max + ' rpm';
+      f.appendChild(s);
+    }
+    lista.appendChild(f);
+  });
+  const msg = document.getElementById('refri_msg');
+  let txt = '';
+  if (cap.necesita_ayudante) txt = 'Para mover los ventiladores del Mac hay que darle permiso una vez en el propio Mac: abre HocicoOS > Mas opciones > Activar control de ventiladores. Mientras, el Turbo enfriar solo baja el consumo.';
+  else if (cap.sistema === 'windows' && !cap.lhm) txt = 'Para ver y mover los ventiladores abre LibreHardwareMonitor como administrador con Options > Remote Web Server > Run. Sin el, el Turbo enfriar baja el consumo de la CPU.';
+  else if (cap.sistema === 'windows' && !cap.control) txt = 'Este PC no deja controlar los ventiladores desde Windows (pasa en muchos portatiles). El Turbo enfriar bajara el consumo de la CPU para que se caliente menos.';
+  msg.textContent = txt;
+  msg.style.display = txt ? 'block' : 'none';
+  const local = /^(127\\.0\\.0\\.1|localhost)$/.test(location.hostname);
+  document.getElementById('refri_instalar').style.display = (cap.necesita_ayudante && local && !window.__PANEL_DEMO) ? '' : 'none';
+  const temps = hist.slice(-120).map(function (h) { return h[1]; }).filter(function (x) { return x !== null; });
+  const rpms = hist.slice(-120).map(function (h) { return h[2]; }).filter(function (x) { return x !== null; });
+  draw('dr_temp', temps, '255,145,0', 100);
+  document.getElementById('dr_rpm_caja').style.display = rpms.length ? '' : 'none';
+  if (rpms.length) {
+    const tope = Math.max.apply(null, vents.map(function (v) { return v.max || 0; }).concat(rpms).concat([1000]));
+    draw('dr_rpm', rpms, '64,196,255', tope);
+  }
+}
+function refriDuracion(m) {
+  refriDur = m;
+  document.querySelectorAll('#refri_dur button').forEach(function (b) {
+    b.classList.toggle('on', parseInt(b.getAttribute('data-m'), 10) === m);
+  });
+}
+async function refriModo(modo, extra) {
+  const d = await apiAuth('/api/refrigeracion', Object.assign({ modo: modo }, extra || {}), 20000);
+  if (d) { aviso(d.msg); cargarRefri(); }
+}
+function refriTurbo() {
+  if (refriUlt && refriUlt.modo === 'turbo') refriModo('auto');
+  else refriModo('turbo', { minutos: refriDur });
+}
+async function refriGuardian() {
+  const d = await apiAuth('/api/refrigeracion/guardian', {
+    activo: document.getElementById('refri_guard').checked,
+    umbral: parseInt(document.getElementById('refri_umb').value, 10)
+  });
+  if (d) { aviso(d.msg); cargarRefri(); }
+}
+async function refriInstalar() {
+  aviso('Mira la pantalla del Mac: te pedira la contrasena');
+  const d = await apiAuth('/api/refrigeracion/instalar', {}, 320000);
+  if (d) { aviso(d.msg); cargarRefri(); }
+}
+
 function pintarBateria(b) {
   document.getElementById('t_bat').style.display = b ? '' : 'none';
   if (!b) return;
@@ -3889,8 +5455,9 @@ function mostrarGpu(si) {
 async function load() {
   try {
     const r = await fetch('/api/metrics');
+    if (!r.ok) throw new Error('No se pudieron leer las métricas');
     const d = await r.json();
-    conexionOk(r.ok);
+    if (!d || d.ok === false) throw new Error('No se pudieron leer las métricas');
     if (d.vram_total) vramTotal = d.vram_total;
     mostrarGpu(d.gpu_ok !== false);
     const tc = d.cpu_temp === null ? '—' : d.cpu_temp + ' °C';
@@ -3920,6 +5487,7 @@ async function load() {
     if (d.cpu_temp !== null) push(H.ctemp, d.cpu_temp);
     if (d.cpu_watts !== null) push(H.cwatts, d.cpu_watts);
     pintarBateria(d.bateria);
+    pintarRefriResumen(d.refri);
     if (tab === 'rend') {
       if (vista === 'home') {
         draw('c_cpu', H.cpu, '0,255,170', 100);
@@ -3940,6 +5508,8 @@ async function load() {
       }
     }
     revisarAlertas(d);
+    conexionOk(true);
+    registrarUltimoDato();
   } catch (e) {
     conexionOk(false);
     set('cpu', 'sin conexión');
@@ -3950,7 +5520,7 @@ async function load() {
 function guardar(k, v) { try { localStorage.setItem(k, String(v)); } catch (e) {} }
 function leer(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } }
 
-function nombrePanel() { return leer('nombre', 'Panel PC'); }
+function nombrePanel() { return leer('nombre', 'HocicoOS'); }
 function aplicarNombre() {
   const e = document.getElementById('titulo_pc');
   if (e) e.textContent = nombrePanel();
@@ -3966,7 +5536,7 @@ function cambiarNombre() {
 function cerrarNombre() { document.getElementById('dlgnom').style.display = 'none'; }
 function guardarNombre() {
   const n = document.getElementById('nom_in').value;
-  guardar('nombre', n.trim().slice(0, 20) || 'Panel PC');
+  guardar('nombre', n.trim().slice(0, 20) || 'HocicoOS');
   aplicarNombre();
   cerrarNombre();
 }
@@ -3996,7 +5566,7 @@ function pintarAcentos() {
   const actual = leer('acento', '');
   const auto = document.createElement('button');
   auto.className = 'auto' + (actual === '' ? ' on' : '');
-  auto.textContent = 'Del tema';
+  ponerTextoIdioma(auto, 'Del tema');
   auto.onclick = function () { elegirAcento(''); };
   c.appendChild(auto);
   ACENTOS.forEach(function (col) {
@@ -4014,7 +5584,7 @@ function pintarOpc(id, lista, actual, fn) {
   c.textContent = '';
   lista.forEach(function (it) {
     const b = document.createElement('button');
-    b.textContent = it[0];
+    ponerTextoIdioma(b, it[0]);
     b.className = (it[1] === actual) ? 'on' : '';
     b.onclick = function () { fn(it[1]); };
     c.appendChild(b);
@@ -4047,7 +5617,7 @@ function vibMs() { return parseInt(leer('vibraMs', '15'), 10) || 15; }
 function vibNivel(v) { return v <= 15 ? 'suave' : (v <= 35 ? 'media' : 'fuerte'); }
 function vibMover(v) {
   const t = document.getElementById('vib_txt');
-  if (t) t.textContent = 'Intensidad de la vibracion: ' + vibNivel(parseInt(v, 10));
+  if (t) ponerTextoPartesIdioma(t, ['Intensidad de la vibracion:', ' ', { dato: vibNivel(parseInt(v, 10)) }]);
 }
 function vibFijar(v) {
   guardar('vibraMs', String(parseInt(v, 10)));
@@ -4106,6 +5676,15 @@ async function bloquearAhora() {
 function conexionOk(ok) {
   const p = document.getElementById('punto');
   if (p) p.className = ok ? '' : 'off';
+  const estado = document.getElementById('estado_conexion');
+  if (estado) estado.className = ok ? 'estado-conexion' : 'estado-conexion off';
+  const sin = document.getElementById('sin_conexion');
+  if (sin) sin.style.display = ok ? 'none' : '';
+}
+
+function registrarUltimoDato() {
+  const e = document.getElementById('ultimo_dato');
+  if (e) e.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 function enPausa() {
@@ -4122,6 +5701,10 @@ document.addEventListener('visibilitychange', function () {
   if (!document.hidden) { load(); cargarProgramado(); cargarVolumen(); cargarProcesos(); cargarResumen(); }
 });
 
+iniciarIdioma();
+mostrar(tab, true);
+activarGestosIOS();
+animacionInicio();
 comprobarPin();
 load();
 bucle(load, 1500);
@@ -4169,7 +5752,32 @@ function alternarDemo() {
   if (!window.PANEL_DEMO) return;
   token = 'demo';
   pin = '0000';
-  archBajar = function (nombre) { aviso('Demo: ' + nombre + ' se descargaria al movil'); };
+  if (tab !== 'rend') mostrar(tab);
+  archBajar = async function (nombre) {
+    try {
+      const ot = await fetch('/api/descarga_token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nombre: nombre })
+      });
+      const creado = await ot.json();
+      if (!creado.ok) { aviso(creado.msg); return; }
+      const r = await fetch('/api/descargar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nombre: nombre, d: creado.token })
+      });
+      const d = await r.json();
+      if (!d.ok) { aviso(d.msg); return; }
+    } catch (e) {
+      aviso('Error de conexion');
+      return;
+    }
+    const texto = document.getElementById('toast');
+    ponerTextoPartesIdioma(texto, ['Demo:', ' ', { dato: nombre }, ' se descargaria al movil']);
+    texto.style.display = 'block';
+    clearTimeout(window._tt); window._tt = setTimeout(function () { texto.style.display = 'none'; }, 4000);
+  };
   const bt = document.getElementById('mbtn_demo');
   if (bt) bt.textContent = 'Salir del modo demo';
   const b = document.createElement('div');
@@ -4177,6 +5785,13 @@ function alternarDemo() {
   b.textContent = 'MODO DEMO · datos simulados';
   b.onclick = alternarDemo;
   document.body.appendChild(b);
+})();
+(function () {
+  const h = location.hostname;
+  if ((h === '127.0.0.1' || h === 'localhost') && !window.PANEL_DEMO) {
+    const b = document.getElementById('mbtn_qr');
+    if (b) b.style.display = '';
+  }
 })();
 </script>
 </body>
@@ -4238,7 +5853,11 @@ NOMBRE_DISCO = "Disco" if ES_MAC else "Disco C:"
 
 @app.route("/")
 def home():
-    return PAGE
+    idiomas_js = (
+        "<script>window.HOCICO_I18N=" + json.dumps(idiomas.T, ensure_ascii=False) +
+        ";window.HOCICO_IDIOMAS=" + json.dumps(idiomas.IDIOMAS, ensure_ascii=False) + ";</script>"
+    )
+    return PAGE.replace('<meta charset="utf-8">', '<meta charset="utf-8">' + idiomas_js, 1)
 
 def bateria_datos():
     """Bateria del portatil (Windows o Mac), o None en un equipo sin bateria."""
@@ -4286,11 +5905,55 @@ def datos_metricas(con_red=True):
     data.update(gpu_data())
     data.update(lhm_data())
     data["bateria"] = bateria_datos()
+    try:
+        data["refri"] = refrigeracion.resumen()
+    except Exception:
+        data["refri"] = None
     if con_red:
         up, down = red_actual()
         data["net_up"] = round(up)
         data["net_down"] = round(down)
     return data
+
+@app.route("/api/refrigeracion", methods=["GET", "POST"])
+def api_refrigeracion():
+    if request.method == "GET":
+        return jsonify(refrigeracion.estado())
+    if not token_valido():
+        return sin_token()
+    j = request.get_json(silent=True) or {}
+    try:
+        pct = int(j["porcentaje"]) if j.get("porcentaje") is not None else None
+        minutos = int(j.get("minutos") or 0)
+    except Exception:
+        return jsonify(ok=False, msg="Valores no validos")
+    if minutos not in refrigeracion.DURACIONES:
+        minutos = 30
+    ok, msg = refrigeracion.poner_modo(str(j.get("modo") or ""), pct, minutos)
+    return jsonify(ok=ok, msg=msg)
+
+@app.route("/api/refrigeracion/guardian", methods=["POST"])
+def api_refri_guardian():
+    if not token_valido():
+        return sin_token()
+    j = request.get_json(silent=True) or {}
+    try:
+        umbral = int(j["umbral"]) if j.get("umbral") is not None else None
+    except Exception:
+        umbral = None
+    refrigeracion.poner_guardian(bool(j.get("activo")), umbral)
+    e = refrigeracion.estado()
+    return jsonify(ok=True, msg=("Guardian termico activado: turbo a partir de %d grados." % e["umbral"])
+                   if e["guardian"] else "Guardian termico desactivado.")
+
+@app.route("/api/refrigeracion/instalar", methods=["POST"])
+def api_refri_instalar():
+    if not es_local():
+        return jsonify(ok=False, msg="Hazlo en el propio Mac: HocicoOS > Mas opciones > Activar control de ventiladores."), 403
+    if not token_valido():
+        return sin_token()
+    ok, msg = refrigeracion.instalar_ayudante_mac()
+    return jsonify(ok=ok, msg=msg)
 
 @app.route("/api/metrics")
 def metrics():
@@ -4696,6 +6359,12 @@ def consultar(S):
         met = "temp"
     elif S & {"vatios", "watts", "consumo", "consume", "potencia", "gasta", "gastando", "consumiendo"}:
         met = "watts"
+    elif S & {"turbo", "enfriar", "enfria", "refrigerar", "refrigera"} and not S & {"quita", "quitar", "apaga", "desactiva", "para"}:
+        ok, msg = refrigeracion.poner_modo("turbo", minutos=30)
+        return dict(tipo="hablar", texto=msg.replace("%", " por ciento") if ok else msg)
+    elif S & {"turbo", "enfriar", "enfria"} and S & {"quita", "quitar", "apaga", "desactiva", "para"}:
+        ok, msg = refrigeracion.poner_modo("auto")
+        return dict(tipo="hablar", texto=msg)
     elif S & {"ventilador", "ventiladores", "fan"}:
         met = "fan"
     m = datos_metricas()
@@ -5451,13 +7120,50 @@ def subir():
 
 @app.route("/api/descargar")
 def descargar():
-    if not token_valido():
-        return sin_token()
     n = request.args.get("nombre", "")
-    if not n or n != os.path.basename(n) or not os.path.isfile(os.path.join(ARCH_DIR, n)):
+    if not n or n != os.path.basename(n):
+        return jsonify(ok=False, msg="Token de descarga caducado o ya utilizado"), 401
+    t = request.args.get("d", "")
+    if not consumir_token_descarga(t, n):
+        return jsonify(ok=False, msg="Token de descarga caducado o ya utilizado"), 401
+    if not os.path.isfile(os.path.join(ARCH_DIR, n)):
         return jsonify(ok=False, msg="No existe"), 404
     registrar("ARCHIVO_DESCARGADO", n)
-    return send_from_directory(ARCH_DIR, n, as_attachment=True)
+    r = send_from_directory(ARCH_DIR, n, as_attachment=True)
+    r.headers["Cache-Control"] = "no-store"
+    r.headers["Referrer-Policy"] = "no-referrer"
+    return r
+
+@app.route("/api/mostrar_archivo", methods=["POST"])
+def mostrar_archivo():
+    if not es_local():
+        return jsonify(ok=False, msg="Solo desde el propio ordenador"), 403
+    if not token_valido():
+        return sin_token()
+    n = str((request.get_json(silent=True) or {}).get("nombre") or "")
+    ruta = os.path.join(ARCH_DIR, n)
+    if not n or n != os.path.basename(n) or not os.path.isfile(ruta):
+        return jsonify(ok=False, msg="No existe")
+    try:
+        if ES_MAC:
+            subprocess.Popen(["open", "-R", ruta])
+        else:
+            subprocess.Popen(["explorer", "/select,", ruta])
+        return jsonify(ok=True, msg="")
+    except Exception:
+        return jsonify(ok=False, msg="No se pudo mostrar")
+
+@app.route("/api/descarga_token", methods=["POST"])
+def descarga_token():
+    if not token_valido():
+        return sin_token()
+    d = request.get_json(silent=True) or {}
+    n = str(d.get("nombre", ""))
+    if not n or n != os.path.basename(n) or not os.path.isfile(os.path.join(ARCH_DIR, n)):
+        return jsonify(ok=False, msg="No existe"), 404
+    r = jsonify(ok=True, token=nuevo_token_descarga(n), segundos=60)
+    r.headers["Cache-Control"] = "no-store"
+    return r
 
 @app.route("/api/borrar_archivo", methods=["POST"])
 def borrar_archivo():
@@ -5484,7 +7190,73 @@ def abrir_carpeta():
     except Exception:
         return jsonify(ok=False, msg="No se pudo abrir la carpeta")
 
-VERSION_PANEL = "1.9"
+VERSION_PANEL = "2.0"
+ARCHIVO_VERSION_CACHE = os.path.join(DATOS_DIR, "version_check.json")
+
+def _leer_version_cache():
+    try:
+        with open(ARCHIVO_VERSION_CACHE, encoding="utf-8") as f:
+            cache = json.load(f)
+        consultado = float(cache.get("consultado", 0))
+        resultado = cache.get("resultado")
+        if (resultado and (not resultado.get("ok") or
+                not str(resultado.get("url", "")).startswith(
+                    "https://github.com/taduk-sketch/panel-pc/releases/"))):
+            resultado = None
+        if 0 < consultado <= time.time():
+            return {"consultado": consultado, "resultado": resultado}
+    except Exception:
+        pass
+    return {"consultado": 0.0, "resultado": None}
+
+def _guardar_version_cache():
+    try:
+        temporal = ARCHIVO_VERSION_CACHE + ".tmp"
+        with open(temporal, "w", encoding="utf-8") as f:
+            json.dump(VERSION_CACHE, f)
+        os.replace(temporal, ARCHIVO_VERSION_CACHE)
+    except Exception:
+        pass
+
+VERSION_CACHE = _leer_version_cache()
+VERSION_LOCK = threading.Lock()
+
+def _version_tupla(texto):
+    numeros = re.findall(r"\d+", str(texto or "").lstrip("vV"))
+    return tuple(int(n) for n in numeros) if numeros else ()
+
+def consultar_actualizacion():
+    ahora = time.time()
+    with VERSION_LOCK:
+        if ahora - VERSION_CACHE["consultado"] < 86400:
+            return VERSION_CACHE["resultado"]
+        # Cachea también los fallos durante un día: sin reintentos ruidosos.
+        VERSION_CACHE["consultado"] = ahora
+        VERSION_CACHE["resultado"] = None
+        _guardar_version_cache()
+        try:
+            url = "https://api.github.com/repos/taduk-sketch/panel-pc/releases/latest"
+            req = urllib.request.Request(url, headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "HocicoOS",
+            })
+            with urllib.request.urlopen(req, timeout=3) as r:
+                release = json.loads(r.read().decode("utf-8", "replace"))
+            version = str(release.get("tag_name") or "").strip()
+            enlace = str(release.get("html_url") or "")
+            if (not version or not enlace.startswith("https://github.com/taduk-sketch/panel-pc/releases/") or
+                    not _version_tupla(version)):
+                return None
+            VERSION_CACHE["resultado"] = {
+                "ok": True,
+                "disponible": _version_tupla(version) > _version_tupla(VERSION_PANEL),
+                "version": version,
+                "url": enlace,
+            }
+            _guardar_version_cache()
+        except Exception:
+            pass
+        return VERSION_CACHE["resultado"]
 
 def ip_tailscale():
     try:
@@ -5509,6 +7281,11 @@ def info():
                    tailscale=ip_tailscale(), python=platform.python_version(), activo=activo,
                    pin=bool(pin_guardado()), macros=len(cargar_macros()), carpeta=ARCH_DIR)
 
+@app.route("/api/actualizacion")
+def api_actualizacion():
+    resultado = consultar_actualizacion()
+    return jsonify(resultado or {"ok": False})
+
 @app.route("/api/sesion", methods=["POST"])
 def sesion():
     datos = request.get_json(silent=True) or {}
@@ -5523,10 +7300,26 @@ def sesion():
     registrar("ENTRADA", "sesion iniciada (%d min)" % mins)
     return jsonify(ok=True, token=nuevo_token(mins))
 
+@app.route("/api/sesiones/revocar", methods=["POST"])
+def sesiones_revocar():
+    if not token_valido():
+        return sin_token()
+    datos = request.get_json(silent=True) or {}
+    err = comprobar_pin(datos)
+    if err:
+        return err
+    cantidad = len(TOKENS)
+    liberar_modificadores()
+    TOKENS.clear()
+    TOKENS_DESCARGA.clear()
+    registrar("SESIONES_REVOCADAS", "todas (%d)" % cantidad)
+    return jsonify(ok=True, msg="Todas las sesiones se cerraron. Inicia sesion de nuevo.")
+
 @app.route("/api/salir", methods=["POST"])
 def salir():
-    t = request.headers.get("X-Token", "") or request.args.get("t", "")
+    t = request.headers.get("X-Token", "")
     TOKENS.pop(t, None)
+    liberar_modificadores(t)
     registrar("SALIDA", "sesion cerrada")
     return jsonify(ok=True)
 
@@ -5545,6 +7338,12 @@ def raton_ctl():
             dx = max(-300, min(300, int(d.get("dx", 0))))
             dy = max(-300, min(300, int(d.get("dy", 0))))
             u.mouse_event(0x0001, dx, dy, 0, 0)
+        elif a == "pos":
+            x = max(0.0, min(1.0, float(d.get("x", 0))))
+            y = max(0.0, min(1.0, float(d.get("y", 0))))
+            w = max(1, u.GetSystemMetrics(0))
+            h = max(1, u.GetSystemMetrics(1))
+            u.SetCursorPos(min(w - 1, int(x * w)), min(h - 1, int(y * h)))
         elif a == "scroll":
             p = max(-20, min(20, int(d.get("pasos", 0))))
             u.mouse_event(0x0800, 0, 0, p * 120, 0)
@@ -5577,6 +7376,10 @@ def raton_mac(a, d):
             dx = max(-300, min(300, int(d.get("dx", 0))))
             dy = max(-300, min(300, int(d.get("dy", 0))))
             mac.raton_mover(dx, dy)
+        elif a == "pos":
+            x = max(0.0, min(1.0, float(d.get("x", 0))))
+            y = max(0.0, min(1.0, float(d.get("y", 0))))
+            mac.raton_pos(x, y)
         elif a == "scroll":
             mac.raton_scroll(max(-20, min(20, int(d.get("pasos", 0)))))
         elif a in CLICS:
@@ -5607,12 +7410,14 @@ def teclado_ctl():
             t = str(d.get("texto", ""))[:300]
             if not t:
                 return jsonify(ok=False, msg="Texto vacio"), 400
+            liberar_modificadores()
             escribir_texto(t)
         elif a == "tecla":
             k = str(d.get("tecla", ""))
             if k not in TECLAS_VK:
                 return jsonify(ok=False, msg="Tecla desconocida"), 400
             pulsar_vk(TECLAS_VK[k])
+            liberar_modificadores()
         elif a == "combo":
             c = str(d.get("combo", ""))
             if c not in COMBOS:
@@ -5621,6 +7426,13 @@ def teclado_ctl():
                 mac.combo(c)
             else:
                 presionar_combo(COMBOS[c])
+            liberar_modificadores()
+        elif a == "modificador":
+            nombre = str(d.get("modificador", ""))
+            if not poner_modificador(nombre, bool(d.get("pulsado")), request.headers.get("X-Token", "")):
+                return jsonify(ok=False, msg="Modificador desconocido"), 400
+        elif a == "modificadores_soltar":
+            liberar_modificadores(request.headers.get("X-Token", ""))
         else:
             return jsonify(ok=False, msg="Accion desconocida"), 400
         return jsonify(ok=True, msg="OK")
@@ -5702,12 +7514,110 @@ def registro_ver():
 def pin_estado():
     return jsonify(configurado=pin_guardado() is not None, pide_codigo=not es_local())
 
+@app.route("/vincular")
+def vincular_pagina():
+    # Solo en el propio ordenador: muestra un QR que la camara del movil abre con la app.
+    if not es_local() or not host_es_local():
+        return "Esta pagina solo se puede abrir en el propio ordenador.", 403
+    from urllib.parse import quote
+    ip = ip_tailscale()
+    puerto = (request.host.rsplit(":", 1)[-1] if ":" in request.host else "5000")
+    direccion = (ip + ":" + puerto) if ip else ""
+    codigo = "" if pin_guardado() else CODIGO_EMPAREJAR
+    enlace = "hocicoos://vincular?d=" + quote(direccion) + ("&c=" + codigo if codigo else "")
+    qr = ""
+    if direccion:
+        try:
+            import io as _io, segno
+            buf = _io.BytesIO()
+            segno.make(enlace, error="m").save(buf, kind="svg", scale=8, border=2, xmldecl=False,
+                                              dark="#0b0b12", light="#ffffff")
+            qr = buf.getvalue().decode("utf-8")
+        except Exception:
+            qr = ""
+    def esc(t):
+        return (t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+    if not direccion:
+        cuerpo = ("<p class='aviso'>Tailscale no esta conectado en este ordenador. Abre Tailscale, inicia sesion "
+                  "y vuelve a abrir esta pagina.</p>")
+    else:
+        cuerpo = ("<div class='qr'>" + (qr or "<p class='aviso'>No se pudo dibujar el QR. Usa los datos de abajo.</p>") +
+                  "</div><ol><li>En el movil, instala <b>Tailscale</b> e inicia sesion con la misma cuenta que aqui.</li>"
+                  "<li>Instala <b>HocicoOS</b> en el movil.</li>"
+                  "<li>Abre la <b>camara</b> del movil, apunta al codigo y toca el aviso para abrirlo con HocicoOS.</li>"
+                  "<li>" + ("Crea tu PIN: el codigo de emparejamiento ya va dentro del QR." if codigo else
+                            "Entra con tu PIN de siempre.") + "</li></ol>"
+                  "<p class='datos'>O escribelo a mano en la app:<br>Direccion: <b>" + esc(ip) + "</b>" +
+                  ("<br>Codigo de emparejamiento: <b>" + esc(codigo) + "</b>" if codigo else "") + "</p>")
+    recuperar = ""
+    if pin_guardado():
+        recuperar = ("<section class='recuperar'><button id='olvidar_pin' type='button'>He olvidado el codigo</button>"
+                     "<p id='olvidar_estado' role='status'></p></section>")
+    textos_recuperacion = {
+        clave: idiomas.T.get(clave, {}) for clave in (
+            "He olvidado el codigo",
+            "Se borrara el PIN y se cerraran todas las sesiones. No se modificaran botones, historial ni ajustes. ¿Continuar?",
+            "PIN borrado. Vuelve a crear el codigo con el codigo de emparejamiento.",
+            "No se pudo recuperar el PIN. Vuelve a intentarlo desde este ordenador.",
+        )
+    }
+    pagina = ("<!doctype html><html lang='es'><head><meta charset='utf-8'><meta name='viewport' "
+              "content='width=device-width,initial-scale=1'><title>Vincular el movil - HocicoOS</title><style>"
+              "body{margin:0;background:#0b0b12;color:#eee;font-family:-apple-system,Segoe UI,Roboto,sans-serif;"
+              "display:flex;justify-content:center;padding:28px}main{max-width:440px;text-align:center}"
+              "h1{color:#00ffaa;font-size:24px}.qr{background:#fff;border-radius:18px;padding:14px;display:inline-block}"
+              ".qr svg{width:260px;height:260px;display:block}ol{text-align:left;line-height:1.6;color:#ccc}"
+              ".datos{color:#aaa}.datos b{color:#fff}.aviso{color:#ffd740}"
+              ".recuperar{margin-top:24px;padding-top:16px;border-top:1px solid #333}.recuperar button{"
+              "background:#292936;border:1px solid #777;color:#eee;border-radius:10px;padding:11px 16px}"
+              "#olvidar_estado{color:#00ffaa;font-size:13px}</style></head><body><main>"
+              "<h1>Vincular el movil</h1>" + cuerpo + recuperar +
+              "<script>const TX=" + json.dumps(textos_recuperacion, ensure_ascii=False) + ";"
+              "const LANG=(navigator.language||'es').split('-')[0];"
+              "function tx(s){return (TX[s]&&TX[s][LANG])||s;}"
+              "const ol=document.getElementById('olvidar_pin');if(ol){ol.textContent=tx('He olvidado el codigo');"
+              "ol.onclick=async()=>{if(!confirm(tx('Se borrara el PIN y se cerraran todas las sesiones. "
+              "No se modificaran botones, historial ni ajustes. ¿Continuar?')))return;"
+              "ol.disabled=true;try{const r=await fetch('/api/pin_olvidado',{method:'POST',headers:{"
+              "'Content-Type':'application/json'},body:JSON.stringify({confirmar:true})});const d=await r.json();"
+              "const s=document.getElementById('olvidar_estado');s.textContent=tx(d.ok?"
+              "'PIN borrado. Vuelve a crear el codigo con el codigo de emparejamiento.':"
+              "'No se pudo recuperar el PIN. Vuelve a intentarlo desde este ordenador.');"
+              "if(d.ok)setTimeout(()=>location.reload(),1200);else ol.disabled=false;"
+              "}catch(e){document.getElementById('olvidar_estado').textContent=tx("
+              "'No se pudo recuperar el PIN. Vuelve a intentarlo desde este ordenador.');ol.disabled=false;}};}"
+              "</script></main></body></html>")
+    resp = Response(pagina, mimetype="text/html")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
 @app.route("/api/emparejar")
 def emparejar():
     # solo lo puede pedir el propio PC (lo usa PanelPC.exe para mostrarlo)
     if not es_local() or pin_guardado():
         return jsonify(ok=False), 404
     return jsonify(ok=True, codigo=CODIGO_EMPAREJAR)
+
+@app.route("/api/pin_olvidado", methods=["POST"])
+def pin_olvidado():
+    if not es_local() or not host_es_local():
+        return jsonify(ok=False), 404
+    origen = request.headers.get("Origin")
+    if origen and origen.rstrip("/").lower() != (request.scheme + "://" + request.host).rstrip("/").lower():
+        return jsonify(ok=False), 403
+    datos = request.get_json(silent=True) or {}
+    if datos.get("confirmar") is not True:
+        return jsonify(ok=False), 400
+    try:
+        if os.path.exists(ARCHIVO_PIN):
+            os.remove(ARCHIVO_PIN)
+    except OSError:
+        return jsonify(ok=False), 500
+    cantidad = len(TOKENS)
+    TOKENS.clear()
+    TOKENS_DESCARGA.clear()
+    liberar_modificadores()
+    return jsonify(ok=True, sesiones_cerradas=cantidad)
 
 @app.route("/api/pin_crear", methods=["POST"])
 def pin_crear():
@@ -5848,7 +7758,7 @@ def puerto_libre(puerto):
 def avisos_mac(puerto):
     acc, pant = mac.permisos(pedir=True)
     print("=" * 56)
-    print("  Panel PC para Mac " + VERSION_PANEL + "  (puerto " + str(puerto) + ")")
+    print("  HocicoOS para Mac " + VERSION_PANEL + "  (puerto " + str(puerto) + ")")
     print("  Datos en: " + DATOS_DIR)
     if acc is False:
         print("  FALTA PERMISO: Accesibilidad (raton y teclado).")
@@ -5881,6 +7791,10 @@ def arrancar():
         print("  Escribelo en la app del movil al crear tu codigo de seguridad.")
         print("=" * 56, flush=True)
     iniciar_muestreo()
+    try:
+        refrigeracion.iniciar(DATOS_DIR, lambda: lhm_data().get("cpu_temp"), registrar)
+    except Exception:
+        pass
     app.run(host="0.0.0.0", port=puerto)
 
 

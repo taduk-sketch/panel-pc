@@ -1,7 +1,8 @@
-# Instala o actualiza el Panel PC. Se lanza con Instalar_o_Actualizar_Panel.bat
+# Instala o actualiza el HocicoOS. Se lanza con Instalar_o_Actualizar_Panel.bat
 $ErrorActionPreference = "Continue"
 $aqui = Split-Path -Parent $MyInvocation.MyCommand.Path
 $origen = Join-Path $aqui "app.py"
+$idiomasOrigen = Join-Path $aqui "idiomas.py"
 $destino = Join-Path $env:USERPROFILE "panel"
 
 function Parar-Panel {
@@ -14,7 +15,7 @@ function Parar-Panel {
 
 Write-Host ""
 Write-Host "=== PANEL PC: instalar / actualizar ===" -ForegroundColor Green
-if (-not (Test-Path $origen)) { Write-Host "No encuentro app.py junto a este script." -ForegroundColor Red; exit 1 }
+if (-not (Test-Path $origen) -or -not (Test-Path $idiomasOrigen)) { Write-Host "No encuentro app.py o idiomas.py junto a este script." -ForegroundColor Red; exit 1 }
 if (-not (Get-Command py -ErrorAction SilentlyContinue)) {
     Write-Host "No tienes Python instalado (comando py). Mira 4_Notas\Reinstalar_tras_formatear.txt" -ForegroundColor Red
     exit 1
@@ -36,6 +37,8 @@ if (Test-Path $actual) {
 
 Write-Host "3/5 Copiando la version nueva..."
 Copy-Item $origen $actual -Force
+Copy-Item $idiomasOrigen (Join-Path $destino "idiomas.py") -Force
+Copy-Item (Join-Path $aqui "refrigeracion.py") (Join-Path $destino "refrigeracion.py") -Force
 Copy-Item (Join-Path $aqui "Iniciar_Panel.bat") (Join-Path $destino "Iniciar_Panel.bat") -Force
 $a = (Get-Item $origen).Length
 $b = (Get-Item $actual).Length
@@ -48,7 +51,7 @@ $ok = $true
 if ($LASTEXITCODE -ne 0) { $ok = $false }
 if (-not $ok) {
     Write-Host "    Faltan librerias, instalando (necesita internet)..."
-    & py -m pip install flask psutil pillow pycaw comtypes
+    & py -m pip install flask psutil pillow pycaw comtypes segno
 }
 
 Write-Host "5/5 Arrancando el panel..."

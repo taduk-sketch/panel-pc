@@ -23,9 +23,16 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                options connectionOptions: UIScene.ConnectionOptions) {
         guard let ws = scene as? UIWindowScene else { return }
         let w = UIWindow(windowScene: ws)
-        w.rootViewController = PanelViewController()
+        let panel = PanelViewController()
+        w.rootViewController = panel
         w.makeKeyAndVisible()
         window = w
+        // abierta desde el QR del PC (hocicoos://vincular?...)
+        if let u = connectionOptions.urlContexts.first?.url { panel.vincular(u) }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        if let u = URLContexts.first?.url { (window?.rootViewController as? PanelViewController)?.vincular(u) }
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {

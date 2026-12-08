@@ -9,8 +9,8 @@ import shutil
 import tempfile
 import subprocess
 
-VERSION = "1.9"
-NOMBRE = "Panel PC"
+VERSION = "2.0"
+NOMBRE = "HocicoOS"
 PUERTO = 5000
 
 # datos del usuario (PIN, botones, registro): la misma carpeta que "py app.py"
@@ -25,8 +25,12 @@ GRUPO_NUEVO = 0x00000200      # CREATE_NEW_PROCESS_GROUP
 EJE_RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 NOMBRE_RUN = "PanelPC"
 EJE_DESINSTALAR = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\PanelPC"
-REGLA_FW = "Panel PC Tailscale"
-REGLA_FW_CASA = "Panel PC Casa"
+REGLA_FW = "HocicoOS Tailscale"
+REGLA_FW_CASA = "HocicoOS Casa"
+# Nombres de la version anterior (Panel PC): se quitan al actualizar y al desinstalar,
+# para que no quede abierta una regla antigua de la red de casa.
+REGLAS_FW_ANTIGUAS = ("Panel PC Tailscale", "Panel PC Casa")
+ACCESOS_ANTIGUOS = ("Panel PC.lnk", "Desinstalar Panel PC.lnk")
 TS_EXE = r"C:\Program Files\Tailscale\tailscale.exe"
 
 
@@ -149,12 +153,25 @@ def script_accesos(exe):
         "$w = New-Object -ComObject WScript.Shell; "
         "$esc = [Environment]::GetFolderPath('Desktop'); "
         "$men = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs'; "
-        "foreach ($ruta in @((Join-Path $esc 'Panel PC.lnk'), (Join-Path $men 'Panel PC.lnk'))) { "
+        "foreach ($v in @(" + ", ".join("(Join-Path $esc '%s'), (Join-Path $men '%s')" % (n, n) for n in ACCESOS_ANTIGUOS) + ")) { "
+        "if (Test-Path $v) { Remove-Item $v -Force -ErrorAction SilentlyContinue } }; "
+        "foreach ($ruta in @((Join-Path $esc 'HocicoOS.lnk'), (Join-Path $men 'HocicoOS.lnk'))) { "
         "$s = $w.CreateShortcut($ruta); $s.TargetPath = '" + e + "'; $s.WorkingDirectory = '" + d + "'; "
-        "$s.IconLocation = '" + e + ",0'; $s.Description = 'Panel PC'; $s.Save() }; "
-        "$u = $w.CreateShortcut((Join-Path $men 'Desinstalar Panel PC.lnk')); "
+        "$s.IconLocation = '" + e + ",0'; $s.Description = 'HocicoOS'; $s.Save() }; "
+        "foreach ($ruta in @((Join-Path $esc 'Panel de escritorio HocicoOS.lnk'), "
+        "(Join-Path $men 'Panel de escritorio HocicoOS.lnk'))) { "
+        "$p = $w.CreateShortcut($ruta); $p.TargetPath = '" + e + "'; $p.Arguments = '--abrir'; "
+        "$p.WorkingDirectory = '" + d + "'; $p.IconLocation = '" + e + ",0'; "
+        "$p.Description = 'Abrir el panel de HocicoOS en este PC'; $p.Save() }; "
+        "$o = $w.CreateShortcut((Join-Path $men 'HocicoOS en otro ordenador.lnk')); "
+        "$o.TargetPath = '" + e + "'; $o.Arguments = '--conectar'; $o.WorkingDirectory = '" + d + "'; "
+        "$o.IconLocation = '" + e + ",0'; $o.Description = 'Abrir el panel de otro ordenador con HocicoOS'; $o.Save(); "
+        "$q = $w.CreateShortcut((Join-Path $men 'Vincular movil HocicoOS.lnk')); "
+        "$q.TargetPath = '" + e + "'; $q.Arguments = '--vincular'; $q.WorkingDirectory = '" + d + "'; "
+        "$q.IconLocation = '" + e + ",0'; $q.Description = 'Ver el codigo QR para conectar el movil'; $q.Save(); "
+        "$u = $w.CreateShortcut((Join-Path $men 'Desinstalar HocicoOS.lnk')); "
         "$u.TargetPath = '" + e + "'; $u.Arguments = '--desinstalar'; $u.WorkingDirectory = '" + d + "'; "
-        "$u.IconLocation = '" + e + ",0'; $u.Description = 'Quitar Panel PC'; $u.Save()"
+        "$u.IconLocation = '" + e + ",0'; $u.Description = 'Quitar HocicoOS'; $u.Save()"
     )
 
 
@@ -162,9 +179,15 @@ def script_quitar_accesos():
     return (
         "$esc = [Environment]::GetFolderPath('Desktop'); "
         "$men = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs'; "
-        "foreach ($ruta in @((Join-Path $esc 'Panel PC.lnk'), (Join-Path $men 'Panel PC.lnk'), "
-        "(Join-Path $men 'Desinstalar Panel PC.lnk'))) { "
-        "if (Test-Path $ruta) { Remove-Item $ruta -Force -ErrorAction SilentlyContinue } }"
+        "foreach ($ruta in @((Join-Path $esc 'HocicoOS.lnk'), (Join-Path $men 'HocicoOS.lnk'), "
+        "(Join-Path $esc 'Panel de escritorio HocicoOS.lnk'), "
+        "(Join-Path $men 'Panel de escritorio HocicoOS.lnk'), "
+        "(Join-Path $men 'Vincular movil HocicoOS.lnk'), "
+        "(Join-Path $men 'HocicoOS en otro ordenador.lnk'), "
+        "(Join-Path $men 'Desinstalar HocicoOS.lnk'))) { "
+        "if (Test-Path $ruta) { Remove-Item $ruta -Force -ErrorAction SilentlyContinue } }; "
+        "foreach ($v in @(" + ", ".join("(Join-Path $esc '%s'), (Join-Path $men '%s')" % (n, n) for n in ACCESOS_ANTIGUOS) + ")) { "
+        "if (Test-Path $v) { Remove-Item $v -Force -ErrorAction SilentlyContinue } }"
     )
 
 
@@ -191,6 +214,7 @@ try {
     Get-NetFirewallRule -DisplayName "''' + REGLA_FW + r'''" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     New-NetFirewallRule -DisplayName "''' + REGLA_FW + r'''" -Direction Inbound -Protocol TCP -LocalPort ''' + str(PUERTO) + r''' -RemoteAddress "100.64.0.0/10" -Program "''' + exe + r'''" -Action Allow -Profile Any | Out-Null
     if (Get-NetFirewallRule -DisplayName "''' + REGLA_FW_CASA + r'''" -ErrorAction SilentlyContinue) { Disable-NetFirewallRule -DisplayName "''' + REGLA_FW_CASA + r'''" }
+    foreach ($v in @(''' + ", ".join('"%s"' % n for n in REGLAS_FW_ANTIGUAS) + r''')) { Get-NetFirewallRule -DisplayName $v -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
     $res += "cortafuegos=ok"
 } catch { $res += "cortafuegos=error" }
 Set-Content -Path "@@RESULTADO@@" -Value $res
@@ -201,7 +225,7 @@ def script_desinstalar(quitar_tailscale):
     s = r'''$ErrorActionPreference = "Continue"
 $res = @()
 try {
-    foreach ($n in @("''' + REGLA_FW + r'''", "''' + REGLA_FW_CASA + r'''")) {
+    foreach ($n in @("''' + REGLA_FW + r'''", "''' + REGLA_FW_CASA + r'''", ''' + ", ".join('"%s"' % n for n in REGLAS_FW_ANTIGUAS) + r''')) {
         Get-NetFirewallRule -DisplayName $n -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     }
     $res += "cortafuegos=ok"

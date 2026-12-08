@@ -4,7 +4,7 @@ Ultima actualizacion / Last updated: 2026-12-05
 
 ## Espanol
 
-Panel PC es un proyecto personal. No tiene servidores propios y no recoge,
+HocicoOS es un proyecto personal. No tiene servidores propios y no recoge,
 vende ni comparte datos de nadie.
 
 **Que datos se tratan.** La app del movil se conecta directamente al
@@ -33,7 +33,7 @@ https://github.com/taduk-sketch/panel-pc/issues
 
 ## English
 
-Panel PC is a personal project. It has no servers of its own and does not
+HocicoOS is a personal project. It has no servers of its own and does not
 collect, sell or share anyone's data.
 
 **Data handled.** The phone app connects directly to the server you install

@@ -1,5 +1,5 @@
 @echo off
-title Cortafuegos del Panel PC
+title Cortafuegos del HocicoOS
 net session >nul 2>&1
 if %errorlevel% neq 0 (
   echo Pidiendo permisos de administrador...

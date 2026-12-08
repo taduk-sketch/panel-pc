@@ -1,12 +1,12 @@
-# Panel PC para Mac: instalador, lanzador y desinstalador en una sola app ("Panel PC.app").
+# HocicoOS para Mac: instalador, lanzador y desinstalador en una sola app ("HocicoOS.app").
 # Se compila con Crear_INSTALADOR_Mac.command (PyInstaller) y se reparte dentro de PanelPC_Mac.dmg.
 #
-# Al abrir "Panel PC":
+# Al abrir "HocicoOS":
 #   - si no esta instalado: lo instala (con un clic) y lo deja funcionando
 #   - si ya esta instalado: muestra como esta todo, con botones Parar/Arrancar y Desinstalar
 #
-#   Panel PC --servidor     (interno) el propio servidor; lo arranca macOS (LaunchAgent)
-#   Panel PC --permisos     (interno) imprime el estado de los permisos en JSON
+#   HocicoOS --servidor     (interno) el propio servidor; lo arranca macOS (LaunchAgent)
+#   HocicoOS --permisos     (interno) imprime el estado de los permisos en JSON
 #
 # Los datos (PIN, botones, registro) se guardan en ~/panel, la misma carpeta que
 # usa Iniciar_Panel_Mac.command, asi no se pierde nada al cambiar de uno a otro.
@@ -20,10 +20,11 @@ import socket
 import plistlib
 import subprocess
 
-VERSION = "1.9"
-NOMBRE = "Panel PC"
+VERSION = "2.0"
+NOMBRE = "HocicoOS"
 PUERTO = 5000
-NOMBRE_APP = "Panel PC.app"
+NOMBRE_APP = "HocicoOS.app"
+NOMBRE_APP_ANTERIOR = "Panel PC.app"
 
 CASA = os.path.expanduser("~")
 DATOS = os.path.join(CASA, "panel")
@@ -33,6 +34,8 @@ CARPETAS_APP = ["/Applications", os.path.join(CASA, "Applications")]
 TAILSCALE_APP = "/Applications/Tailscale.app"
 URL_TAILSCALE = "macappstore://apps.apple.com/app/id1475387142"
 URL_ESTADO = "http://127.0.0.1:%d/api/pin_estado" % PUERTO
+RESPALDO_APP = None
+RESPALDO_APP_DESTINO = None
 
 AJUSTES_ACCESIBILIDAD = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 AJUSTES_PANTALLA = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
@@ -78,12 +81,45 @@ def dialogo(texto, botones=("Aceptar",), titulo=None, defecto=None, aviso=False)
         return None
 
 
+def elegir(texto, opciones, titulo=None):
+    """Lista de macOS para elegir una opcion. Devuelve el texto elegido o None."""
+    script = [
+        "on run argv",
+        "set o to items 3 thru -1 of argv",
+        "set r to (choose from list o with title (item 2 of argv) with prompt (item 1 of argv) "
+        "OK button name \"Aceptar\" cancel button name \"Cerrar\")",
+        "if r is false then return \"\"",
+        "return item 1 of r",
+        "end run",
+    ]
+    cmd = ["osascript"]
+    for linea in script:
+        cmd += ["-e", linea]
+    cmd += [texto, titulo or NOMBRE] + list(opciones)
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=3600)
+        res = r.stdout.decode("utf-8", "replace").strip()
+        return res if r.returncode == 0 and res else None
+    except Exception:
+        return None
+
+
+def abrir_ventana_panel():
+    """Abre el panel en su propia ventana (como en el movil). Si falla, en el navegador."""
+    try:
+        import cliente_mac
+        return cliente_mac.abrir(PUERTO)
+    except Exception:
+        abrir("http://127.0.0.1:%d" % PUERTO)
+        return 0
+
+
 def esta_congelado():
     return getattr(sys, "frozen", False)
 
 
 def bundle_actual():
-    """Ruta de "Panel PC.app" desde la que se esta ejecutando (o None con python)."""
+    """Ruta de "HocicoOS.app" desde la que se esta ejecutando (o None con python)."""
     if not esta_congelado():
         return None
     p = os.path.realpath(sys.executable)
@@ -98,6 +134,14 @@ def bundle_instalado():
         if os.path.isdir(p):
             return p
     return None
+
+
+def bundles_anteriores():
+    return [
+        os.path.join(c, NOMBRE_APP_ANTERIOR)
+        for c in CARPETAS_APP
+        if os.path.isdir(os.path.join(c, NOMBRE_APP_ANTERIOR))
+    ]
 
 
 def exe_de(bundle):
@@ -251,12 +295,68 @@ def agente_quitar():
 
 # ---------------------------------------------------------------- pasos de la instalacion
 def copiar_app(origen, destino):
+    global RESPALDO_APP, RESPALDO_APP_DESTINO
     if os.path.realpath(origen) == os.path.realpath(destino):
         return True
-    if os.path.exists(destino):
-        shutil.rmtree(destino, ignore_errors=True)
-    shutil.copytree(origen, destino, symlinks=True)
-    return os.path.exists(exe_de(destino))
+    padre = os.path.dirname(destino)
+    os.makedirs(padre, exist_ok=True)
+    temporal = destino + ".instalando-" + str(os.getpid())
+    respaldo = destino + ".anterior-" + str(os.getpid())
+    shutil.rmtree(temporal, ignore_errors=True)
+    if os.path.exists(respaldo):
+        shutil.rmtree(respaldo, ignore_errors=True)
+    RESPALDO_APP = None
+    RESPALDO_APP_DESTINO = destino
+    try:
+        shutil.copytree(origen, temporal, symlinks=True)
+        if not os.path.exists(exe_de(temporal)):
+            raise OSError("la copia no contiene la aplicación ejecutable")
+        if os.path.exists(destino):
+            os.replace(destino, respaldo)
+            RESPALDO_APP = respaldo
+        try:
+            os.replace(temporal, destino)
+        except Exception:
+            if RESPALDO_APP and not os.path.exists(destino):
+                os.replace(RESPALDO_APP, destino)
+                RESPALDO_APP = None
+                RESPALDO_APP_DESTINO = None
+            raise
+        return os.path.exists(exe_de(destino))
+    except Exception:
+        shutil.rmtree(temporal, ignore_errors=True)
+        raise
+
+
+def cerrar_respaldo_app(restaurar=False):
+    """Conserva la versión previa hasta que la nueva haya arrancado."""
+    global RESPALDO_APP, RESPALDO_APP_DESTINO
+    respaldo = RESPALDO_APP
+    destino = RESPALDO_APP_DESTINO
+    RESPALDO_APP = None
+    RESPALDO_APP_DESTINO = None
+    if not respaldo or not os.path.exists(respaldo):
+        return
+    if not destino:
+        return
+    if restaurar:
+        fallida = destino + ".fallida-" + str(os.getpid())
+        try:
+            if os.path.exists(destino):
+                os.replace(destino, fallida)
+            os.replace(respaldo, destino)
+            shutil.rmtree(fallida, ignore_errors=True)
+            return
+        except Exception:
+            # Si no se puede restaurar, conserva la copia anterior para soporte.
+            if os.path.exists(fallida) and not os.path.exists(destino):
+                try:
+                    os.replace(fallida, destino)
+                except Exception:
+                    pass
+            RESPALDO_APP = respaldo
+            return
+    shutil.rmtree(respaldo, ignore_errors=True)
 
 
 def resolver_puerto():
@@ -276,7 +376,7 @@ def resolver_puerto():
 
 
 def reiniciar_permisos():
-    """Borra las entradas antiguas de Panel PC en macOS para que se vuelvan a pedir limpias.
+    """Borra las entradas antiguas de HocicoOS en macOS para que se vuelvan a pedir limpias.
 
     Hace falta cuando la app se actualiza y macOS conserva el interruptor encendido pero
     atado a la version anterior: entonces el permiso "esta" pero no funciona.
@@ -297,9 +397,9 @@ def resolver_permisos(bundle):
         botones = ("Mas tarde", "Abrir Ajustes", "Comprobar")
         if intentos >= 1:
             botones = ("Mas tarde", "Arreglar", "Comprobar")
-        r = dialogo("Para controlar el Mac desde el movil, activa \"Panel PC\" en:\n\n" +
+        r = dialogo("Para controlar el Mac desde el movil, activa \"HocicoOS\" en:\n\n" +
                     "\n".join(faltan) + "\n\n"
-                    "Ajustes del Sistema > Privacidad y seguridad. Si Panel PC no sale en la lista, "
+                    "Ajustes del Sistema > Privacidad y seguridad. Si HocicoOS no sale en la lista, "
                     "pulsa el boton + y eligelo en Aplicaciones.\n\n"
                     "Cuando lo tengas, pulsa Comprobar."
                     + ("\n\nSi el interruptor ya estaba encendido y aun asi falla, pulsa Arreglar: "
@@ -346,14 +446,20 @@ def resumen(cabecera):
         lineas.append("[!] El panel no responde (mira ~/panel/servidor.log)")
     else:
         lineas.append("[OK] Panel funcionando")
-        if est.get("configurado"):
-            lineas.append("[OK] Codigo de seguridad creado")
-        else:
-            lineas.append("[!] Aun no hay codigo de seguridad: crealo en la app del movil")
-            cod = codigo_emparejar()
-            if cod:
-                lineas.append("      Codigo de emparejamiento:  " + cod)
-    acc, pant = permisos_ahora(bundle_instalado())
+    if est is None:
+        pass
+    elif est.get("configurado"):
+        lineas.append("[OK] Codigo de seguridad creado")
+    else:
+        lineas.append("[!] Primera configuracion pendiente: crear el PIN en la app del movil")
+        cod = codigo_emparejar()
+        if cod:
+            lineas.append("      Codigo de emparejamiento (lo pedira la app):  " + cod)
+    bundle_permiso = bundle_instalado()
+    if not bundle_permiso:
+        anteriores = bundles_anteriores()
+        bundle_permiso = anteriores[0] if anteriores else None
+    acc, pant = permisos_ahora(bundle_permiso)
     lineas.append("[OK] Permisos de raton, teclado y pantalla" if (acc and pant)
                   else "[!] Faltan permisos (Accesibilidad o Grabacion de pantalla)")
     ip = ip_tailscale()
@@ -367,48 +473,115 @@ def resumen(cabecera):
                   else "[--] No arranca solo al encender el Mac")
     if ip:
         lineas += ["", "Direccion para la app del movil:", "    " + ip]
+        if est is not None and not est.get("configurado"):
+            lineas += [
+                "",
+                "SIGUIENTE, EN EL MOVIL:",
+                "1. Instala/abre Tailscale e inicia sesion con la misma cuenta.",
+                "2. Abre HocicoOS y escribe la direccion de arriba.",
+                "3. Introduce el codigo de emparejamiento y crea tu PIN.",
+            ]
+        elif est is not None:
+            lineas += [
+                "",
+                "En el movil, abre HocicoOS y escribe la direccion de arriba.",
+            ]
+    elif tailscale_instalado():
+        lineas += [
+            "",
+            "Cuando Tailscale aparezca conectado, vuelve a abrir HocicoOS para ver la direccion.",
+        ]
+    else:
+        lineas += [
+            "",
+            "Para conectarlo al movil, instala Tailscale y usa la misma cuenta en ambos dispositivos.",
+            "Despues abre HocicoOS otra vez para ver la direccion del Mac.",
+        ]
     return "\n".join(lineas)
 
 
 def instalar(origen):
     fallos = []
+    habia_app = bundle_instalado() is not None or bool(bundles_anteriores())
+    habia_preferencia = os.path.exists(PLIST)
+    auto = agente_autoinicio()
     agente_quitar()
 
+    # Instala siempre con el nombre nuevo; el paquete anterior se retira solo
+    # después de comprobar que la nueva versión arrancó y quedó registrada.
     destino = bundle_instalado() or destino_nuevo()
     try:
         if not copiar_app(origen, destino):
             raise OSError("copia incompleta")
     except Exception as e:
-        dialogo("No he podido copiar Panel PC a:\n" + destino + "\n\n" + str(e), aviso=True)
+        dialogo("No he podido copiar HocicoOS a:\n" + destino + "\n\n" + str(e), aviso=True)
         return 1
 
-    auto = dialogo("Quieres que el panel arranque solo cada vez que enciendas el Mac?\n\n"
-                   "(Funciona en segundo plano, sin ventanas.)", ("No", "Si"), defecto="Si") == "Si"
+    if not (habia_app and habia_preferencia):
+        auto = dialogo("¿Quieres que HocicoOS arranque automáticamente al iniciar sesión en tu Mac?\n\n"
+                       "Puedes cambiarlo más adelante.", ("No", "Si"), defecto="Si") == "Si"
     agente_escribir(destino, auto)
 
     if not resolver_puerto():
         fallos.append("El puerto %d esta ocupado (Receptor AirPlay)." % PUERTO)
 
     if not resolver_permisos(destino):
-        fallos.append("Faltan permisos: abre Panel PC otra vez cuando quieras activarlos.")
+        fallos.append("Faltan permisos: abre HocicoOS otra vez cuando quieras activarlos.")
 
     agente_arrancar()
-    if esperar_servidor() is None:
+    servidor_arranco = esperar_servidor() is not None
+    if not servidor_arranco:
         fallos.append("El panel no ha arrancado. Mira ~/panel/servidor.log")
+        if RESPALDO_APP and os.path.exists(RESPALDO_APP):
+            agente_quitar()
+            cerrar_respaldo_app(restaurar=True)
+            agente_arrancar()
+            if esperar_servidor() is not None:
+                fallos.append("He restaurado automáticamente la versión anterior.")
+        elif bundles_anteriores():
+            # Una instalación antigua con otro nombre queda intacta si el cambio falla.
+            agente_escribir(bundles_anteriores()[0], auto)
+            agente_arrancar()
+            esperar_servidor()
+    else:
+        cerrar_respaldo_app()
+        for anterior in bundles_anteriores():
+            try:
+                shutil.rmtree(anterior)
+            except Exception:
+                pass
 
     resolver_tailscale()
 
-    texto = resumen("Panel PC %s instalado." % VERSION)
+    texto = resumen("HocicoOS %s instalado." % VERSION)
     if fallos:
         texto += "\n\nAVISOS:\n  - " + "\n  - ".join(fallos)
-    texto += ("\n\nPara verlo o quitarlo mas adelante: abre Panel PC desde Aplicaciones.")
-    dialogo(texto, ("Aceptar",))
+    texto += ("\n\nPara verlo o quitarlo mas adelante: abre HocicoOS desde Aplicaciones."
+              "\n\nPara conectar el movil sin escribir nada, pulsa \"Vincular movil (QR)\" y escanea "
+              "el codigo con el boton \"Escanear QR\" de la app (o con la camara del movil).")
+    if dialogo(texto, ("Aceptar", "Vincular movil (QR)"), defecto="Vincular movil (QR)") == "Vincular movil (QR)":
+        abrir_vincular()
     return 0
+
+
+def abrir_vincular():
+    """Abre en el navegador la pagina local con el QR para vincular el movil."""
+    abrir("http://127.0.0.1:%d/vincular" % PUERTO)
+
+
+def reiniciar_panel():
+    agente_quitar()
+    agente_arrancar()
+    if esperar_servidor(25) is not None:
+        dialogo("El panel se ha reiniciado correctamente.")
+        return 0
+    dialogo("No se pudo reiniciar el panel. Mira ~/panel/servidor.log.", aviso=True)
+    return 1
 
 
 # ---------------------------------------------------------------- desinstalar
 def desinstalar():
-    texto = ("Se va a QUITAR Panel PC de este Mac:\n\n"
+    texto = ("Se va a QUITAR HocicoOS de este Mac:\n\n"
              "  - la aplicacion\n"
              "  - el arranque automatico\n"
              "  - tu configuracion: codigo de seguridad, botones y registro (carpeta ~/panel)\n\n"
@@ -424,21 +597,32 @@ def desinstalar():
     except Exception:
         fallos.append(PLIST)
     for c in CARPETAS_APP:
-        p = os.path.join(c, NOMBRE_APP)
-        if os.path.exists(p):
-            shutil.rmtree(p, ignore_errors=True)
+        for nombre_app in (NOMBRE_APP, NOMBRE_APP_ANTERIOR):
+            p = os.path.join(c, nombre_app)
             if os.path.exists(p):
-                fallos.append(p)
+                shutil.rmtree(p, ignore_errors=True)
+                if os.path.exists(p):
+                    fallos.append(p)
     shutil.rmtree(DATOS, ignore_errors=True)
     if os.path.exists(DATOS):
         fallos.append(DATOS)
     for servicio in ("Accessibility", "ScreenCapture", "AppleEvents"):
         ejecutar(["tccutil", "reset", servicio, "es.panelpc.mac"], 10)
+    try:
+        import refrigeracion
+        if os.path.exists(refrigeracion.AYUDANTE) or os.path.exists(refrigeracion.SUDOERS):
+            subprocess.run(["osascript", "-e", 'do shell script "%s" with administrator privileges with prompt '
+                            '"HocicoOS va a quitar el control de ventiladores."'
+                            % refrigeracion.desinstalar_ayudante_mac_guion()], timeout=300)
+            if os.path.exists(refrigeracion.AYUDANTE):
+                fallos.append(refrigeracion.AYUDANTE)
+    except Exception:
+        pass
 
     if fallos:
         dialogo("Desinstalado, pero no he podido quitar:\n\n  - " + "\n  - ".join(fallos), aviso=True)
     else:
-        dialogo("Panel PC se ha desinstalado por completo.\n\n"
+        dialogo("HocicoOS se ha desinstalado por completo.\n\n"
                 "Tailscale no se ha tocado: si no lo usas para nada mas, puedes borrarlo desde Aplicaciones.\n"
                 "Si quieres, vuelve a activar el Receptor AirPlay en Ajustes > General > AirDrop y Handoff.")
     return 0
@@ -460,7 +644,7 @@ def modo_servidor():
 
 # ---------------------------------------------------------------- abrir la app
 def panel_instalado():
-    return bundle_instalado() is not None and os.path.exists(PLIST)
+    return (bundle_instalado() is not None or bool(bundles_anteriores())) and os.path.exists(PLIST)
 
 
 def menu_principal():
@@ -468,16 +652,46 @@ def menu_principal():
         agente_arrancar()
         esperar_servidor(20)
     funcionando = estado_servidor(2) is not None
-    texto = resumen("Panel PC %s" % VERSION)
-    botones = ["Desinstalar...", "Parar" if funcionando else "Arrancar", "Cerrar"]
-    r = dialogo(texto, botones, defecto="Cerrar")
-    if r == "Desinstalar...":
+    texto = resumen("HocicoOS %s" % VERSION)
+    try:
+        import refrigeracion
+        if os.path.exists(refrigeracion.AYUDANTE):
+            texto += "\n\nVentiladores: control activado."
+        elif refrigeracion._mac_ventiladores():
+            texto += ("\n\nVentiladores: sin activar. Para controlarlos desde el movil pulsa "
+                      "\"Más opciones…\" y elige \"Activar control de ventiladores\".")
+    except Exception:
+        pass
+    botones = ["Más opciones…", "Vincular movil (QR)", "Abrir panel"]
+    r = dialogo(texto, botones, defecto="Abrir panel")
+    if r == "Abrir panel":
+        return abrir_ventana_panel()
+    if r == "Vincular movil (QR)":
+        abrir_vincular()
+        return 0
+    if r is None:
+        return 0
+    import refrigeracion
+    op_vent = "Activar control de ventiladores" if not os.path.exists(refrigeracion.AYUDANTE) else \
+        "Reparar control de ventiladores"
+    op_motor = "Parar el panel" if funcionando else "Arrancar el panel"
+    op_reiniciar = "Reiniciar el panel"
+    opciones = ["Abrir en el navegador", op_reiniciar, op_vent, op_motor, "Desinstalar..."]
+    r = elegir("Opciones de HocicoOS\n\n" + texto, opciones)
+    if r == "Abrir en el navegador":
+        abrir("http://127.0.0.1:%d" % PUERTO)
+    elif r == op_reiniciar:
+        return reiniciar_panel()
+    elif r == op_vent:
+        ok, msg = refrigeracion.instalar_ayudante_mac()
+        dialogo(msg, aviso=not ok)
+    elif r == "Desinstalar...":
         return desinstalar()
-    if r == "Parar":
+    elif r == "Parar el panel":
         agente_quitar()
-        dialogo("Panel parado. Para volver a arrancarlo, abre Panel PC." +
+        dialogo("Panel parado. Para volver a arrancarlo, abre HocicoOS." +
                 ("\n\nSe arrancara solo la proxima vez que enciendas el Mac." if agente_autoinicio() else ""))
-    elif r == "Arrancar":
+    elif r == "Arrancar el panel":
         agente_arrancar()
         if esperar_servidor() is None:
             dialogo("No he podido arrancar el panel.\n\nMira ~/panel/servidor.log", aviso=True)
@@ -501,12 +715,12 @@ def principal():
         return menu_principal()
 
     if origen is None:
-        dialogo("Este programa es el instalador de la app \"Panel PC\" para Mac.\n\n"
+        dialogo("Este programa es el instalador de la app \"HocicoOS\" para Mac.\n\n"
                 "Para usar el panel sin compilarlo, ejecuta Iniciar_Panel_Mac.command.")
         return 0
 
     if panel_instalado():
-        r = dialogo("Panel PC ya esta instalado en este Mac.\n\n"
+        r = dialogo("HocicoOS ya esta instalado en este Mac.\n\n"
                     "Que quieres hacer?", ("Cancelar", "Desinstalar...", "Actualizar o reparar"),
                     defecto="Actualizar o reparar")
         if r == "Desinstalar...":
@@ -514,13 +728,13 @@ def principal():
         if r != "Actualizar o reparar":
             return 0
     else:
-        r = dialogo("Vas a instalar Panel PC %s en este Mac.\n\n"
+        r = dialogo("Vas a instalar HocicoOS %s en este Mac.\n\n"
                     "Se hara:\n"
                     "  - copiar la app a Aplicaciones\n"
                     "  - dejar el panel funcionando en segundo plano\n"
                     "  - pedirte los permisos de macOS para raton, teclado y pantalla\n"
                     "  - comprobar Tailscale (la conexion privada con el movil)\n\n"
-                    "Para quitarlo todo mas adelante: abre Panel PC y pulsa Desinstalar.\n\n"
+                    "Para quitarlo todo mas adelante: abre HocicoOS y pulsa Desinstalar.\n\n"
                     "Continuar?" % VERSION, ("Cancelar", "Instalar"), defecto="Instalar")
         if r != "Instalar":
             return 0
@@ -535,6 +749,8 @@ def main():
     args = sys.argv[1:]
     if "--servidor" in args:
         return modo_servidor()
+    if "--cliente" in args:
+        return abrir_ventana_panel()
     if "--permisos" in args:
         modo_permisos("--pedir" in args)
         return 0

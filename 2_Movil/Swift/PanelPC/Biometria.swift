@@ -85,7 +85,7 @@ enum Biometria {
     static func leer(alTerminar: @escaping (Resultado) -> Void) {
         let ctx = LAContext()
         ctx.localizedCancelTitle = "Usar codigo"
-        ctx.localizedReason = "Entrar en Panel PC"
+        ctx.localizedReason = "Entrar en HocicoOS"
         let q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: servicio,

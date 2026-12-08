@@ -4,8 +4,8 @@ LO QUE HAY HECHO
 1. PIN fuerte (6 numeros o mas). Se cambia en tres rayas > Seguridad. Se guarda cifrado
    (pbkdf2) en %USERPROFILE%\panel\pin.json. 5 fallos = bloqueo de 60 s.
 2. Cortafuegos: solo existen dos reglas para el puerto 5000:
-     "Panel PC Tailscale"  permite solo 100.64.0.0/10 (Tailscale)  -> ACTIVA
-     "Panel PC Casa"       permite 192.168.1.0/24 (red de casa)    -> DESACTIVADA
+     "HocicoOS Tailscale"  permite solo 100.64.0.0/10 (Tailscale)  -> ACTIVA
+     "HocicoOS Casa"       permite 192.168.1.0/24 (red de casa)    -> DESACTIVADA
    Se quitaron las reglas python.exe (dejaban entrar desde cualquier sitio).
 3. Conexion cifrada: todo va por Tailscale (el PIN no viaja en claro).
 4. Registro de actividad: %USERPROFILE%\panel\registro.log (ultimas 1000 lineas).
@@ -25,9 +25,9 @@ REQUISITO
   Tailscale tiene que estar activa en el movil para entrar.
 
 COMANDOS UTILES (PowerShell como administrador)
-  Reactivar la red de casa:   Enable-NetFirewallRule -DisplayName "Panel PC Casa"
-  Volver a desactivarla:      Disable-NetFirewallRule -DisplayName "Panel PC Casa"
-  Ver las reglas:             Get-NetFirewallRule -DisplayName "Panel PC*" | Format-Table DisplayName, Enabled, Action
+  Reactivar la red de casa:   Enable-NetFirewallRule -DisplayName "HocicoOS Casa"
+  Volver a desactivarla:      Disable-NetFirewallRule -DisplayName "HocicoOS Casa"
+  Ver las reglas:             Get-NetFirewallRule -DisplayName "HocicoOS*" | Format-Table DisplayName, Enabled, Action
   (o simplemente ejecuta Seguridad_Cortafuegos.bat)
 
 SI SE OLVIDA EL PIN

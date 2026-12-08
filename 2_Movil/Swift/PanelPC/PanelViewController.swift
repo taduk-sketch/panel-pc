@@ -1,5 +1,6 @@
 import UIKit
 import WebKit
+import AVFoundation
 
 // La app es una ventana al panel que funciona en el PC (igual que la de Android).
 // La pagina usa el objeto PanelAndroid para la voz, la biometria, la vibracion y cambiar de PC;
@@ -16,6 +17,7 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
     private let voz = Voz()
     private var descargas: [WKDownload: URL] = [:]
     private var enDemo = false
+    private var codigoQR = ""
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -120,6 +122,40 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
         }
     }
 
+    // MARK: vincular con el QR que muestra el PC
+    /// hocicoos://vincular?d=100.64.1.2:5000&c=123456  (d = direccion del PC, c = codigo de emparejamiento)
+    func vincular(_ url: URL) {
+        guard url.scheme?.lowercased() == "hocicoos",
+              let comp = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+        var q: [String: String] = [:]
+        for i in comp.queryItems ?? [] { q[i.name] = i.value ?? "" }
+        guard let d = q["d"], let p = Direcciones.normalizar(d) else {
+            if web != nil { avisar("Ese codigo QR no es de HocicoOS o no es valido.") }
+            return
+        }
+        var lista = [p]
+        if let r = q["r"], let pr = Direcciones.normalizar(r), pr != p { lista.append(pr) }
+        codigoQR = String((q["c"] ?? "").filter { $0.isNumber }.prefix(12))
+        Direcciones.guardar(lista)
+        urls = lista
+        indice = 0
+        guard web != nil else { return }        // al arrancar, viewDidAppear ya carga la direccion
+        presentedViewController?.dismiss(animated: false)
+        cargar(lista[0])
+    }
+
+    /// Escribe el codigo de emparejamiento del QR en la pantalla de crear el PIN.
+    private func rellenarCodigoQR() {
+        guard !codigoQR.isEmpty else { return }
+        let c = codigoQR
+        codigoQR = ""
+        js("""
+        (function f(n) { var e = document.getElementById('pin_cod');
+          if (e && e.offsetParent !== null) { e.value = '\(c)'; return; }
+          if (n > 0) setTimeout(function () { f(n - 1); }, 400); })(25);
+        """)
+    }
+
     private func js(_ codigo: String) {
         web.evaluateJavaScript(codigo, completionHandler: nil)
     }
@@ -128,7 +164,7 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
     private func pedirDirecciones(obligatorio: Bool) {
         let a = UIAlertController(
             title: "Conectar con tu PC",
-            message: "Escribe la direccion del PC donde funciona el panel. Con Tailscale es la que empieza por 100. El puerto 5000 se pone solo.",
+            message: "Lo mas facil: pulsa \"Escanear QR\" y apunta al codigo que muestra HocicoOS en tu ordenador.\n\nO escribe aqui la direccion del PC (con Tailscale empieza por 100; el puerto 5000 se pone solo).",
             preferredStyle: .alert)
         a.addTextField { t in
             t.placeholder = "Direccion de tu PC (ej. 100.64.1.2)"
@@ -147,6 +183,7 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
         if !obligatorio {
             a.addAction(UIAlertAction(title: "Cancelar", style: .cancel))
         }
+        a.addAction(UIAlertAction(title: "Escanear QR", style: .default) { _ in self.escanearQR(volver: obligatorio) })
         a.addAction(UIAlertAction(title: "Ver modo demo", style: .default) { _ in self.entrarDemo() })
         a.addAction(UIAlertAction(title: "Guardar", style: .default) { _ in
             let t1 = a.textFields?[0].text ?? ""
@@ -171,6 +208,37 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
         present(a, animated: true)
     }
 
+    // MARK: escanear el QR con la camara, dentro de la app
+    private func escanearQR(volver obligatorio: Bool) {
+        let abrir = {
+            let e = EscanerQR()
+            e.modalPresentationStyle = .fullScreen
+            e.alLeer = { [weak self] texto in
+                guard let self = self else { return }
+                if let u = URL(string: texto), u.scheme?.lowercased() == "hocicoos" {
+                    self.vincular(u)
+                } else {
+                    self.avisar("Ese codigo QR no es de HocicoOS.") { if obligatorio { self.pedirDirecciones(obligatorio: true) } }
+                }
+            }
+            e.alCancelar = { [weak self] in if obligatorio { self?.pedirDirecciones(obligatorio: true) } }
+            self.present(e, animated: true)
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: abrir()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { ok in
+                DispatchQueue.main.async {
+                    if ok { abrir() } else { self.avisar("Sin permiso de camara no se puede leer el QR.") { if obligatorio { self.pedirDirecciones(obligatorio: true) } } }
+                }
+            }
+        default:
+            avisar("HocicoOS no tiene permiso para usar la camara. Activalo en Ajustes > HocicoOS > Camara, o escribe la direccion a mano.") {
+                if obligatorio { self.pedirDirecciones(obligatorio: true) }
+            }
+        }
+    }
+
     private func avisar(_ texto: String, luego: (() -> Void)? = nil) {
         let a = UIAlertController(title: nil, message: texto, preferredStyle: .alert)
         a.addAction(UIAlertAction(title: "OK", style: .default) { _ in luego?() })
@@ -184,7 +252,9 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
         <html><head><meta name='viewport' content='width=device-width, initial-scale=1'></head>
         <body style='background:#0b0b12;color:#fff;font-family:-apple-system,sans-serif;text-align:center;padding-top:40vh'>
         <h2>PC no disponible</h2><p style='color:#8888aa'>Reintentando...</p>
-        <button onclick='PanelAndroid.cambiarPC()' style='margin-top:30px;padding:12px 22px;border-radius:12px;
+        <button onclick='PanelAndroid.escanearQR()' style='margin-top:30px;padding:12px 22px;border-radius:12px;
+        border:1px solid #0a84ff;background:#0a84ff;color:#fff;font-size:16px'>Escanear el QR del ordenador</button><br>
+        <button onclick='PanelAndroid.cambiarPC()' style='margin-top:16px;padding:12px 22px;border-radius:12px;
         border:1px solid #556;background:transparent;color:#8cf;font-size:16px'>Cambiar direccion del PC</button><br>
         <button onclick='PanelAndroid.entrarDemo()' style='margin-top:16px;padding:12px 22px;border-radius:12px;
         border:1px solid #6a5;background:transparent;color:#9e8;font-size:16px'>Ver modo demo</button>
@@ -221,6 +291,7 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
         cargando = false
         tiempoAgotado?.cancel()
         actualizarBiometria()
+        if !enDemo { rellenarCodigoQR() }
         if !enDemo, let u = webView.url, u.scheme?.hasPrefix("http") == true, u.host != "demo.panelpc.local" {
             guardarCopiaPagina(u)
         }
@@ -327,6 +398,7 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
         case "decir": voz.decir(dato as? String ?? "")
         case "callar": voz.callar()
         case "cambiarPC": pedirDirecciones(obligatorio: false)
+        case "escanearQR": escanearQR(volver: false)
         case "entrarDemo": entrarDemo()
         case "salirDemo": salirDemo()
         case "vibrar": vibrar((dato as? NSNumber)?.intValue ?? 30)
@@ -385,6 +457,7 @@ final class PanelViewController: UIViewController, WKNavigationDelegate, WKUIDel
         decir: function (t) { m('decir', String(t)); },
         callar: function () { m('callar'); },
         cambiarPC: function () { m('cambiarPC'); },
+        escanearQR: function () { m('escanearQR'); },
         entrarDemo: function () { m('entrarDemo'); },
         salirDemo: function () { m('salirDemo'); },
         huellaDisponible: function () { return est.hd; },
@@ -406,5 +479,97 @@ private final class PuenteDebil: NSObject, WKScriptMessageHandler {
     init(_ d: WKScriptMessageHandler) { destino = d }
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
         destino?.userContentController(c, didReceive: m)
+    }
+}
+
+/// Pantalla de camara que lee un codigo QR y lo devuelve.
+final class EscanerQR: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+    var alLeer: ((String) -> Void)?
+    var alCancelar: (() -> Void)?
+    private let sesion = AVCaptureSession()
+    private var capa: AVCaptureVideoPreviewLayer?
+    private var leido = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        if let disp = AVCaptureDevice.default(for: .video),
+           let entrada = try? AVCaptureDeviceInput(device: disp), sesion.canAddInput(entrada) {
+            sesion.addInput(entrada)
+            let salida = AVCaptureMetadataOutput()
+            if sesion.canAddOutput(salida) {
+                sesion.addOutput(salida)
+                salida.setMetadataObjectsDelegate(self, queue: .main)
+                if salida.availableMetadataObjectTypes.contains(.qr) { salida.metadataObjectTypes = [.qr] }
+            }
+            let c = AVCaptureVideoPreviewLayer(session: sesion)
+            c.videoGravity = .resizeAspectFill
+            view.layer.addSublayer(c)
+            capa = c
+        }
+        let marco = UIView()
+        marco.layer.borderColor = UIColor.white.withAlphaComponent(0.9).cgColor
+        marco.layer.borderWidth = 3
+        marco.layer.cornerRadius = 22
+        marco.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(marco)
+        let texto = UILabel()
+        texto.text = "Apunta al codigo QR que muestra HocicoOS en tu ordenador"
+        texto.textColor = .white
+        texto.font = .systemFont(ofSize: 17, weight: .semibold)
+        texto.numberOfLines = 0
+        texto.textAlignment = .center
+        texto.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(texto)
+        let cancelar = UIButton(type: .system)
+        cancelar.setTitle("Cancelar", for: .normal)
+        cancelar.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
+        cancelar.setTitleColor(.white, for: .normal)
+        cancelar.backgroundColor = UIColor.white.withAlphaComponent(0.18)
+        cancelar.layer.cornerRadius = 14
+        cancelar.addTarget(self, action: #selector(cerrar), for: .touchUpInside)
+        cancelar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(cancelar)
+        NSLayoutConstraint.activate([
+            marco.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            marco.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            marco.widthAnchor.constraint(equalToConstant: 250),
+            marco.heightAnchor.constraint(equalToConstant: 250),
+            texto.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 30),
+            texto.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -30),
+            texto.bottomAnchor.constraint(equalTo: marco.topAnchor, constant: -28),
+            cancelar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            cancelar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
+            cancelar.widthAnchor.constraint(equalToConstant: 180),
+            cancelar.heightAnchor.constraint(equalToConstant: 50),
+        ])
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        capa?.frame = view.bounds
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        let s = sesion
+        DispatchQueue.global(qos: .userInitiated).async { if !s.isRunning { s.startRunning() } }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        let s = sesion
+        DispatchQueue.global(qos: .userInitiated).async { if s.isRunning { s.stopRunning() } }
+    }
+
+    func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objetos: [AVMetadataObject], from connection: AVCaptureConnection) {
+        guard !leido, let o = objetos.first as? AVMetadataMachineReadableCodeObject, let t = o.stringValue else { return }
+        leido = true
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        dismiss(animated: true) { [alLeer] in alLeer?(t) }
+    }
+
+    @objc private func cerrar() {
+        dismiss(animated: true) { [alCancelar] in alCancelar?() }
     }
 }

@@ -29,6 +29,7 @@ class _Datos(ctypes.Structure):
 
 _LEER_INFO = 9
 _LEER_BYTES = 5
+_ESCRIBIR_BYTES = 6
 _CERROJO = threading.Lock()
 _ESTADO = {"conexion": None, "fallo": False, "tipos": {}}
 
@@ -164,6 +165,90 @@ def ventiladores():
         if v is not None and v >= 0:
             res.append(round(v))
     return res
+
+
+def _info(clave):
+    """(tamano, tipo en texto) de una clave, o None. Llamar con el cerrojo cogido."""
+    info = _ESTADO["tipos"].get(clave)
+    if info is None:
+        e = _Datos()
+        e.key = _clave(clave)
+        e.data8 = _LEER_INFO
+        s = _llamar(e)
+        info = (s.keyInfo.dataSize, s.keyInfo.dataType) if s is not None and s.keyInfo.dataSize else False
+        _ESTADO["tipos"][clave] = info
+    if not info:
+        return None
+    return info[0], struct.pack(">I", info[1]).decode("ascii", "replace")
+
+
+def escribir(clave, valor):
+    """Escribe un numero en una clave del SMC. Solo funciona como administrador (root).
+    Devuelve True si el SMC lo acepta."""
+    with _CERROJO:
+        if not _abrir():
+            return False
+        try:
+            info = _info(clave)
+            if not info:
+                return False
+            tam, tipo = info
+            if tipo == "flt " and tam == 4:
+                b = struct.pack("<f", float(valor))
+            elif tipo == "fpe2" and tam == 2:
+                b = struct.pack(">H", max(0, min(65535, int(round(float(valor) * 4)))))
+            elif tipo in ("ui8 ", "ui16", "ui32", "flag") and tam in (1, 2, 4):
+                b = int(valor).to_bytes(tam, "big")
+            else:
+                return False
+            e = _Datos()
+            e.key = _clave(clave)
+            e.keyInfo.dataSize = tam
+            e.data8 = _ESCRIBIR_BYTES
+            for i, x in enumerate(b):
+                e.bytes[i] = x
+            return _llamar(e) is not None
+        except Exception:
+            return False
+
+
+def info_ventiladores():
+    """Lista de dicts {rpm, min, max} por ventilador."""
+    res = []
+    for i in range(int(leer("FNum") or 0)):
+        ac, mn, mx = leer("F%dAc" % i), leer("F%dMn" % i), leer("F%dMx" % i)
+        if ac is None:
+            continue
+        res.append(dict(rpm=round(ac), min=round(mn) if mn else None, max=round(mx) if mx else None))
+    return res
+
+
+def _modo_forzado(i, forzar):
+    """Pone el ventilador i en modo manual (forzar=True) o automatico."""
+    if leer("F%dMd" % i) is not None:
+        return escribir("F%dMd" % i, 1 if forzar else 0)
+    mascara = leer("FS! ")
+    if mascara is None:
+        return False
+    mascara = (mascara | (1 << i)) if forzar else (mascara & ~(1 << i))
+    return escribir("FS! ", mascara)
+
+
+def fijar_ventilador(i, rpm):
+    """Fuerza el ventilador i a unas rpm (se recortan entre su minimo y su maximo)."""
+    mn, mx = leer("F%dMn" % i), leer("F%dMx" % i)
+    if not mx:
+        return False
+    rpm = max(mn or 0, min(mx, float(rpm)))
+    return _modo_forzado(i, True) and escribir("F%dTg" % i, rpm)
+
+
+def ventiladores_auto():
+    """Devuelve todos los ventiladores al control automatico del Mac."""
+    ok = True
+    for i in range(int(leer("FNum") or 0)):
+        ok = _modo_forzado(i, False) and ok
+    return ok
 
 
 if __name__ == "__main__":

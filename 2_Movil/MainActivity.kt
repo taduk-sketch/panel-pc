@@ -87,6 +87,36 @@ class MainActivity : AppCompatActivity() {
 
     private fun mostrar(url: String): String = url.removePrefix("http://").removeSuffix(":5000")
 
+    // ---- vincular con el QR que muestra el PC: hocicoos://vincular?d=100.64.1.2:5000&c=123456 ----
+    private var codigoQR = ""
+
+    private fun vincular(datos: Uri?): Boolean {
+        if (datos == null || datos.scheme?.lowercase() != "hocicoos") return false
+        val d = normalizar(datos.getQueryParameter("d") ?: "")
+        if (d == null) {
+            Toast.makeText(this, "Ese codigo QR no es de HocicoOS o no es valido", Toast.LENGTH_LONG).show()
+            return false
+        }
+        val r = datos.getQueryParameter("r")?.let { normalizar(it) }
+        codigoQR = (datos.getQueryParameter("c") ?: "").filter { it.isDigit() }.take(12)
+        guardarUrls(listOfNotNull(d, if (r != null && r != d) r else null))
+        return true
+    }
+
+    private fun rellenarCodigoQR() {
+        if (codigoQR.isEmpty()) return
+        val c = codigoQR
+        codigoQR = ""
+        js("(function f(n){var e=document.getElementById('pin_cod');" +
+                "if(e&&e.offsetParent!==null){e.value='" + c + "';return;}" +
+                "if(n>0)setTimeout(function(){f(n-1)},400);})(25)")
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        vincular(intent.data)
+    }
+
     private fun pedirDirecciones(obligatorio: Boolean) {
         val m = (16 * resources.displayMetrics.density).toInt()
         val caja = LinearLayout(this)
@@ -106,7 +136,7 @@ class MainActivity : AppCompatActivity() {
         caja.addView(c2)
         val constructor = AlertDialog.Builder(this)
             .setTitle("Conectar con tu PC")
-            .setMessage("Escribe la direccion del PC donde funciona el panel. Con Tailscale es la que empieza por 100. El puerto 5000 se pone solo.")
+            .setMessage("Lo mas facil: abre la camara del movil y apunta al codigo QR que muestra HocicoOS en tu ordenador.\n\nO escribe aqui la direccion del PC (con Tailscale empieza por 100; el puerto 5000 se pone solo).")
             .setView(caja)
             .setPositiveButton("Guardar", null)
             .setCancelable(!obligatorio)
@@ -422,7 +452,7 @@ class MainActivity : AppCompatActivity() {
                         Cipher.DECRYPT_MODE, clave,
                         GCMParameterSpec(128, Base64.decode(hi, Base64.NO_WRAP))
                     )
-                    pedirHuella(c, "Panel PC", "Entra con tu huella", { cc ->
+                    pedirHuella(c, "HocicoOS", "Entra con tu huella", { cc ->
                         try {
                             val claro = String(
                                 cc.doFinal(Base64.decode(hp, Base64.NO_WRAP)), Charsets.UTF_8
@@ -582,6 +612,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 cargando = false
                 webView.removeCallbacks(tiempoAgotado)
+                if (!enDemo) rellenarCodigoQR()
                 if (!enDemo && url != null && url.startsWith("http") && !url.contains("demo.panelpc.local")) {
                     guardarCopiaPagina(url)
                 }
@@ -659,7 +690,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         cargarUrls()
-        if (urls.isEmpty()) {
+        if (vincular(intent?.data)) {
+            // ya conectado con los datos del QR
+        } else if (urls.isEmpty()) {
             pedirDirecciones(true)
         } else {
             webView.loadUrl(urls[0])

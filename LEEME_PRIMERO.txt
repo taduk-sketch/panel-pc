@@ -1,48 +1,57 @@
-PANEL PC EN EL PIXEL - PAQUETE COMPLETO (version 1.8)
-=====================================================
+HOCICOOS 2.0 — EMPIEZA AQUÍ
+===========================
 
-Todo lo que hemos hecho, en una sola carpeta y ordenado.
+INSTALAR EN WINDOWS
+-------------------
+1. Descarga PanelPC_Instalador.exe desde Releases y haz doble clic.
+2. Si Windows muestra «Windows protegió su PC», pulsa «Más información» y
+   después «Ejecutar de todos modos».
+3. Si Windows pide permiso para instalar Tailscale o configurar el cortafuegos,
+   pulsa «Sí». No abras el puerto 5000 en el router.
+4. Inicia sesión en Tailscale con la misma cuenta que usarás en el móvil.
+5. Al terminar, HocicoOS mostrará la dirección y el código de emparejamiento.
+   Anótalos. Si no aparece la ventana, abre HocicoOS desde el acceso directo.
+6. Instala Tailscale y la app HocicoOS en el móvil. Usa la misma cuenta de
+   Tailscale, escribe la dirección del PC y sigue las instrucciones para crear
+   tu PIN. El código de emparejamiento solo se necesita la primera vez.
 
-  1_PC\          El panel para Windows (app.py) y sus scripts.
-  2_Movil\       Codigo de la app Android (Kotlin) e iconos.
-  3_Seguridad\   Script del cortafuegos y notas de seguridad.
-  4_Notas\       Notas de uso y guia para reinstalar tras formatear.
+INSTALAR EN MAC
+---------------
+1. Descarga PanelPC_Mac.dmg desde Releases, ábrelo y haz doble clic en HocicoOS.
+2. Si macOS no puede comprobar la app, abre Ajustes del Sistema > Privacidad y
+   seguridad y pulsa «Abrir igualmente».
+3. Sigue las instrucciones para permitir el control del ratón, teclado y
+   pantalla. Si Tailscale no está instalado, se abrirá la App Store.
+4. En el móvil, inicia sesión en Tailscale con la misma cuenta, abre HocicoOS,
+   escribe la dirección del Mac y usa el código de emparejamiento para crear
+   tu PIN.
+5. Para ver el panel en el propio Mac, abre HocicoOS desde Aplicaciones y
+   pulsa «Abrir panel».
 
-EMPIEZA AQUI
+LO QUE PUEDES HACER
+------------------
+- Vincular con QR: en el PC, «Vincular un móvil (código QR)»; en el móvil,
+  escanea el código y no tienes que escribir la dirección.
+- Modo demo: prueba la app con datos inventados, sin tocar ningún PC.
+- En Mac se muestran batería, temperatura y vatios cuando el Mac los expone.
+- Idiomas: diez, incluido el rumano (la voz sigue en español).
+- Temas nativos en iPhone/iPad, con el estilo de Ajustes (claro y oscuro).
+- Refrigeración y Turbo enfriar: controla los ventiladores y baja el consumo.
+  En Mac, activa una vez HocicoOS > Más opciones > Activar control de
+  ventiladores. En Windows usa LibreHardwareMonitor y el modo de energía.
+- Ventana de escritorio con aspecto de móvil: en Mac, «Abrir panel»; en Windows,
+  «Panel de escritorio HocicoOS» o «HocicoOS en otro ordenador».
+- Arrastra archivos sobre el panel (o pégalos con Ctrl/Cmd+V) para mandarlos
+  al ordenador; lo que descargues se guarda en el PC o Mac.
+
+AYUDA RÁPIDA
 ------------
-Instalar todo desde cero en un PC (un solo clic):
-  Doble clic en INSTALAR_PANEL_PC.bat (SIN administrador). Instala Python si falta,
-  las librerias, el panel, Tailscale, el cortafuegos y el arranque automatico, y al
-  final te dice la direccion que tienes que escribir en la app del movil.
-  Si instala Python, te pedira abrirlo otra vez.
+- Para volver a ver la dirección y el código, abre HocicoOS en el ordenador.
+- Para desinstalar Windows: menú Inicio > Desinstalar HocicoOS.
+- Para desinstalar Mac: abre HocicoOS desde Aplicaciones y elige «Desinstalar».
+- No abras el puerto 5000 en el router. La conexión remota se hace con Tailscale.
+- Si formateas el ordenador, guarda antes la carpeta %USERPROFILE%\panel
+  (Windows) o ~/panel (Mac): contiene tu configuración y tu PIN.
 
-Actualizar el panel del PC (lo mas habitual):
-  1. Descomprime este zip donde quieras (por ejemplo en Descargas).
-  2. Entra en 1_PC y haz doble clic en  Instalar_o_Actualizar_Panel.bat
-  3. Espera a que ponga "Listo". Hace copia de seguridad solo.
-
-Dejar el cortafuegos seguro (una vez, o tras formatear):
-  Doble clic en 3_Seguridad\Seguridad_Cortafuegos.bat y di que SI a administrador.
-
-Ver quien ha entrado al panel desde el PC:
-  Doble clic en 1_PC\Ver_Registro.bat  (en el movil: tres rayas > Seguridad).
-
-Si formateas el PC:
-  Lee 4_Notas\Reinstalar_tras_formatear.txt (y haz copia de %USERPROFILE%\panel antes).
-
-CONTENIDO
----------
-INSTALAR_PANEL_PC.bat               Instalador de un clic (PC nuevo o tras formatear)
-1_PC\app.py                         Panel completo (version 1.8)
-1_PC\lanzador.py, instalador.py, comun.py     Codigo del PanelPC.exe y del instalador
-1_PC\Crear_INSTALADOR.bat                     Crea PanelPC_Instalador.exe (un solo archivo: instala todo)
-                                              Desinstalar: menu Inicio > Desinstalar Panel PC
-1_PC\Instalar_o_Actualizar_...      Instala o actualiza con copia de seguridad
-1_PC\Iniciar_Panel.bat              Arranque manual con ventana
-1_PC\PanelPC.bat                    Para el arranque automatico (shell:startup)
-1_PC\Ver_Registro.bat               Ultimas 40 lineas del registro
-2_Movil\MainActivity.kt             Codigo de la app (voz, archivos, Tailscale)
-2_Movil\Iconos\                     Icono de la app (3 imagenes)
-3_Seguridad\Seguridad_Cortafuegos   Reglas de cortafuegos recomendadas
-4_Notas\Notas_Panel.txt             Manual de uso
-4_Notas\Reinstalar_tras_formatear   Guia paso a paso
+El proyecto y los instaladores están en las carpetas 1_PC, 2_Movil,
+3_Seguridad y 4_Notas.

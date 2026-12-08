@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-# Receta de PyInstaller para "Panel PC.app" (macOS). La usa Crear_INSTALADOR_Mac.command.
+# Receta de PyInstaller para "HocicoOS.app" (macOS). La usa Crear_INSTALADOR_Mac.command.
 import os
 
 CARPETA = SPECPATH
@@ -8,7 +8,7 @@ ICONO = os.environ.get("PANELPC_ICONO") or None
 a = Analysis(
     [os.path.join(CARPETA, "panel_mac.py")],
     pathex=[CARPETA],
-    hiddenimports=["app", "sistema_mac", "smc_mac", "Quartz", "AppKit", "HIServices",
+    hiddenimports=["app", "idiomas", "segno", "sistema_mac", "smc_mac", "refrigeracion", "cliente_mac", "WebKit", "Quartz", "AppKit", "HIServices",
                    "PIL.ImageGrab", "PIL.ImageDraw", "psutil"],
     excludes=["tkinter", "comun", "lanzador", "instalador"],
 )
@@ -25,19 +25,19 @@ exe = EXE(
 coll = COLLECT(exe, a.binaries, a.datas, name="PanelPC")
 app = BUNDLE(
     coll,
-    name="Panel PC.app",
+    name="HocicoOS.app",
     icon=ICONO,
     bundle_identifier="es.panelpc.mac",
-    version="1.9",
+    version="2.0",
     info_plist={
-        "CFBundleName": "Panel PC",
-        "CFBundleDisplayName": "Panel PC",
-        "CFBundleShortVersionString": "1.9",
-        "CFBundleVersion": "1.9",
+        "CFBundleName": "HocicoOS",
+        "CFBundleDisplayName": "HocicoOS",
+        "CFBundleShortVersionString": "2.0",
+        "CFBundleVersion": "2.0",
         "LSUIElement": True,
         "LSMinimumSystemVersion": "11.0",
         "NSHighResolutionCapable": True,
         "NSAppleEventsUsageDescription":
-            "Panel PC lo necesita para apagar o reiniciar el Mac cuando lo pides desde el movil.",
+            "HocicoOS lo necesita para apagar o reiniciar el Mac cuando lo pides desde el movil.",
     },
 )
